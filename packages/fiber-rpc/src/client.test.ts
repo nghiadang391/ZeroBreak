@@ -1,0 +1,3 @@
+import { describe, expect, it, vi } from 'vitest'
+import { FiberClient, JsonRpcTransport } from './client.js'
+describe('FiberClient', () => { it('routes typed methods', async () => { const request = vi.fn().mockResolvedValue({node_id:'hub'}); const client = new FiberClient({request}); await client.nodeInfo(); expect(request).toHaveBeenCalledWith('node_info', undefined) }); it('sends JSON-RPC requests', async () => { const fetchImpl = vi.fn().mockResolvedValue({ok:true,json:async()=>({result:{ok:true}})}); await new JsonRpcTransport('http://node/rpc',fetchImpl as unknown as typeof fetch).request('node_info'); expect(fetchImpl).toHaveBeenCalled() }) })
