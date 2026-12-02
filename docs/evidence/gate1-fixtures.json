@@ -1,0 +1,28 @@
+{
+  "generated_at": "2026-12-02T13:28:33.256Z",
+  "environment": "local-forge",
+  "status": "NOT_RUN",
+  "checks": [
+    {
+      "name": "three-distinct-nodes",
+      "status": "PENDING"
+    },
+    {
+      "name": "regular-payments",
+      "status": "PENDING"
+    },
+    {
+      "name": "hold-settle",
+      "status": "PENDING"
+    },
+    {
+      "name": "received-cancel-pending-tlcs-zero",
+      "status": "PENDING"
+    },
+    {
+      "name": "fault-recovery-reset",
+      "status": "PENDING"
+    }
+  ],
+  "note": "Run only against an explicitly selected local-forge or pudge-testnet environment; no claims are made until RPC evidence is captured."
+}

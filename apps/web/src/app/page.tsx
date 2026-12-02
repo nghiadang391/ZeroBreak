@@ -1,0 +1,1 @@
+export default function Home(){return <main><h1>ZeroBreak</h1><p>Programmable Event Pass & Zero-Breakage Fiber Venue Tab</p><section><strong>Judge Tour Mode</strong><p>Live protocol proof is available after the selected environment is configured.</p><button>Authorize $40 venue tab</button><button>1-Tap Refund</button></section></main>}
