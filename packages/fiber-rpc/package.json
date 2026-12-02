@@ -1,1 +1,1 @@
-{"name":"@zerobreak/fiber-rpc","version":"0.1.0","type":"module","main":"dist/client.js","types":"dist/client.d.ts","scripts":{"build":"tsc -p tsconfig.json","test":"vitest run"}}
+{"name":"@zerobreak/fiber-rpc","version":"0.1.0","type":"module","main":"src/client.ts","types":"src/client.ts","exports":{".":{"types":"./src/client.ts","import":"./src/client.ts"}},"scripts":{"build":"tsc -p tsconfig.json","test":"vitest run"}}
