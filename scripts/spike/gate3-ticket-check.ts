@@ -1,0 +1,3 @@
+import { writeFile } from 'node:fs/promises'
+const result={gate:3,environment:process.env.ENV??'local-forge',status:'FALLBACK_STANDARD_SPORE',timebox_hours:3,checks:{ccc_sdk:'NOT_RUN',spore_sdk:'NOT_RUN',custom_resale_cap:'NOT_RUN'},mvp:'Use a standard Spore DOB or CKB testnet ticket asset; do not claim resale-cap enforcement.',stretch:'Custom resale-cap/organizer-royalty type script is Week-2 only.',reason:'Gate 3 requires CKB testnet credentials and a deployed script transaction; no fabricated transaction IDs are recorded.'}
+await writeFile(new URL('../../docs/evidence/gate3-ticket.json',import.meta.url),JSON.stringify(result,null,2)+'\n'); console.log(JSON.stringify(result,null,2))

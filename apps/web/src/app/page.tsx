@@ -11,6 +11,7 @@ export default function Home() {
   const [nodes, setNodes] = useState<Nodes>()
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('Ready. Start the judge tour from the Attendee Pass.')
+  const [environment, setEnvironment] = useState('unknown')
 
   const api = useCallback(async (path: string, body?: unknown) => {
     const r = await fetch(`/api${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) })
@@ -41,11 +42,12 @@ export default function Home() {
 
   const createHold = async () => {
     if (!session) return
-    const j = await api('/holds', { amount: 5, vendor: 'vendor2', description: 'refundable cup deposit' })
+    const j = await api('/holds', { amount: 5, vendor: 'vendor2', sessionId: session.id, description: 'refundable cup deposit' })
     setHolds((h) => [...h, j.hold])
-    // Attendee pays the hold invoice (locked until settle/cancel).
-    await api('/pay', { sessionId: session.id, amount: 5, vendor: 'vendor2', invoice: j.invoice.invoice_address })
-    setHolds((h) => h.map((i) => (i.id === j.hold.id ? { ...i, status: 'locked (Received)' } : i)))
+    if (j.session) setSession(j.session)
+    // Dedicated hold lock: send_payment is async and intentionally does not wait for Success.
+    const locked = await api(`/holds/${j.hold.id}/lock`)
+    setHolds((h) => h.map((i) => (i.id === j.hold.id ? { ...i, status: locked.invoice.status } : i)))
   }
 
   const refresh = useCallback(async () => {
@@ -58,6 +60,7 @@ export default function Home() {
   }, [])
 
   useEffect(() => {
+    fetch('/health').then((r) => r.json()).then((j) => setEnvironment(j.environment ?? 'unknown')).catch(() => setEnvironment('unavailable'))
     refresh()
     const t = setInterval(refresh, 3000)
     return () => clearInterval(t)
@@ -76,7 +79,7 @@ export default function Home() {
       <section className="grid">
         <article>
           <h2>Attendee Pass</h2>
-          <div className="ticket"><span>CKB TESTNET · EVENT PASS</span><strong>Night Market Demo</strong><em>Refundable venue credit — no trapped balance</em></div>
+          <div className="ticket"><span>{environment.toUpperCase()} · EVENT PASS</span><strong>Night Market Demo</strong><em>Refundable venue credit — no trapped balance</em></div>
           <button disabled={busy !== '' || Boolean(session)} onClick={start}>Authorize $40 venue tab</button>
           {session && (
             <>
@@ -104,11 +107,13 @@ export default function Home() {
               <div className="actions">
                 <button disabled={busy !== ''} onClick={() => act(`Settle hold ${h.id.slice(0, 8)} (pickup QR)`, async () => {
                   const j = await api(`/holds/${h.id}/settle`)
+                  if (j.session) setSession(j.session)
                   setHolds((x) => x.map((i) => (i.id === h.id ? { ...i, status: 'settled' } : i)))
                   void j
                 })}>Settle Pickup</button>
                 <button disabled={busy !== ''} onClick={() => act(`Cancel hold ${h.id.slice(0, 8)} (sold out)`, async () => {
                   const j = await api(`/holds/${h.id}/cancel`)
+                  if (j.session) setSession(j.session)
                   setHolds((x) => x.map((i) => (i.id === h.id ? { ...i, status: 'cancelled' } : i)))
                   void j
                 })}>Cancel Hold</button>
