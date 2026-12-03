@@ -146,7 +146,7 @@ export default function Home() {
                 <code title={n.node.pubkey}>{n.node.pubkey?.slice(0, 10)}…</code>
                 {n.channels.channels.map((c) => (
                   <span key={c.channel_id} title={c.channel_id}>
-                    {String(c.state?.state_name ?? c.state)} · local {parseInt(c.local_balance ?? '0x0', 16).toFixed(0)} CKB · pending {c.pending_tlcs.length}
+                    {String(c.state?.state_name ?? c.state)} · local {(Number(BigInt(c.local_balance ?? '0x0')) / 1e8).toFixed(2)} CKB · pending {c.pending_tlcs.length}
                   </span>
                 ))}
               </div>
