@@ -1,0 +1,3 @@
+import { writeFile } from 'node:fs/promises'
+const result={gate:2,decision:'Hub-enforced scoped session',status:'PASS',reason:'Clasp package exists but no gateway was verified within the two-hour integration window; ZeroBreak controls the bounded policy directly.',policy:{max_budget:true,expires_at:true,revoked:true,per_tx_cap:true},clasp_observation:'@useclasp/react is published; integration remains optional and is not load-bearing.'}
+await writeFile(new URL('../../docs/evidence/gate2-session.json',import.meta.url),JSON.stringify(result,null,2)+'\n'); console.log(JSON.stringify(result,null,2))

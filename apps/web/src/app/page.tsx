@@ -1,12 +1,154 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
-type Session={id:string;maxBudget:number;spent:number}; type Hold={id:string;status:string;amount:number}
-export default function Home(){const [session,setSession]=useState<Session>();const [holds,setHolds]=useState<Hold[]>([]);const [nodes,setNodes]=useState<any>();const [message,setMessage]=useState('Ready for a live Fiber tour.');
- const api=async(path:string,body?:unknown)=>{const r=await fetch(`/api${path}`,{method:'POST',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});const j=await r.json();if(!r.ok)throw Error(j.error??'request failed');return j}
- const start=async()=>{try{const j=await api('/sessions',{maxBudget:40});setSession(j);setMessage('Venue tab authorized — $40 budget.')}catch(e){setMessage(String(e))}}
- const pay=async(vendor:string)=>{if(!session)return;try{const j=await api('/pay',{sessionId:session.id,amount:5,vendor,invoice:prompt('Paste Fiber invoice for '+vendor)??''});setSession(j.session);setMessage(`Paid ${vendor}; live payment submitted.`)}catch(e){setMessage(String(e))}}
- const createHold=async()=>{try{const j=await api('/holds',{vendor:'vendor2',amount:5,paymentHash:prompt('Hold payment hash')??''});setHolds(h=>[...h,j.hold]);setMessage('Pickup hold created.')}catch(e){setMessage(String(e))}}
- const refresh=async()=>{try{const r=await fetch('/api/nodes/live');setNodes(await r.json())}catch(e){setMessage(String(e))}}
- useEffect(()=>{refresh();const t=setInterval(refresh,3000);return()=>clearInterval(t)},[])
- return <main><header><p className="eyebrow">ZERO-BREAK / LIVE FIBER VENUE</p><h1>Programmable event pass.</h1><p>One bounded tab for multiple vendors, refundable pickup deposits, and transparent recovery.</p></header><section className="grid"><article><h2>Attendee Pass</h2><div className="ticket">CKB TESTNET · EVENT PASS<br/><strong>Night Market / Demo</strong></div><button onClick={start}>Authorize $40 venue tab</button>{session&&<><div className="meter"><span style={{width:`${Math.min(100,(session.spent/session.maxBudget)*100)}%`}}/></div><p>${session.spent} spent / ${session.maxBudget} budget</p><div className="actions"><button onClick={()=>pay('vendor1')}>Pay Vendor 1 · $5</button><button onClick={()=>pay('vendor2')}>Pay Vendor 2 · $5</button></div><button onClick={createHold}>Create refundable pickup hold</button><button className="secondary" onClick={async()=>setMessage(JSON.stringify(await api('/refund',{sessionId:session.id}))) }>1-Tap Refund</button></>}</article><article><h2>Vendor POS</h2>{holds.map(h=><div className="hold" key={h.id}><b>Hold ${h.amount}</b><span>{h.status}</span><button onClick={async()=>{const j=await api(`/holds/${h.id}/settle`,{preimage:prompt('Pickup preimage')??''});setHolds(x=>x.map(i=>i.id===h.id?j.hold:i))}}>Settle Pickup</button><button onClick={async()=>{const j=await api(`/holds/${h.id}/cancel`);setHolds(x=>x.map(i=>i.id===h.id?j.hold:i))}}>Cancel Hold</button></div>)}</article><article><h2>Judge Controls</h2><button onClick={async()=>setMessage(JSON.stringify(await api('/demo/fault',{enabled:true})))}>Inject Route Failure</button><button onClick={async()=>setMessage(JSON.stringify(await api('/demo/reset')))}>Reset Demo</button><p className="status">{message}</p></article><article><h2>Live Fiber Node Inspector</h2><pre>{JSON.stringify(nodes,null,2)}</pre></article></section></main>}
+type Session = { id: string; maxBudget: number; spent: number; revoked?: boolean }
+type Hold = { id: string; status: string; amount: number; vendor: string }
+type Nodes = { nodes: Array<{ name: string; node: { pubkey: string; version: string }; channels: { channels: Array<{ channel_id: string; state: { state_name: string }; local_balance: string; remote_balance: string; pending_tlcs: unknown[] }> } }>; payments: unknown[]; faultInjected: boolean }
+
+export default function Home() {
+  const [session, setSession] = useState<Session>()
+  const [holds, setHolds] = useState<Hold[]>([])
+  const [nodes, setNodes] = useState<Nodes>()
+  const [busy, setBusy] = useState('')
+  const [message, setMessage] = useState('Ready. Start the judge tour from the Attendee Pass.')
+
+  const api = useCallback(async (path: string, body?: unknown) => {
+    const r = await fetch(`/api${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) })
+    const j = await r.json()
+    if (!r.ok) throw new Error(`${r.status}: ${j.error ?? j.message ?? 'request failed'}`)
+    return j
+  }, [])
+
+  const act = useCallback(async (label: string, fn: () => Promise<void>) => {
+    setBusy(label); setMessage(`Running ${label}…`)
+    try { await fn(); setMessage(`${label} complete.`) } catch (e) { setMessage(`${label} failed — ${e instanceof Error ? e.message : String(e)}`) }
+    setBusy('')
+  }, [])
+
+  const start = () => act('Authorize $40 venue tab', async () => {
+    const j = await api('/sessions', { maxBudget: 40 })
+    setSession({ id: j.id, maxBudget: j.maxBudget, spent: 0 })
+  })
+
+  const payVendor = async (vendor: string) => {
+    if (!session) return
+    // Vendor POS issues a real Fiber invoice, then the scoped session routes Hub → vendor.
+    const inv = await api(`/vendors/${vendor}/invoice`, { amount: 5, description: 'ZeroBreak stall charge' })
+    const j = await api('/pay', { sessionId: session.id, amount: 5, vendor, invoice: inv.invoice_address })
+    setSession({ ...session, spent: j.session.spent })
+    setMessage(`Paid ${vendor} — live Fiber payment ${String(j.payment.status ?? j.payment.payment_hash ?? '')} recorded.`)
+  }
+
+  const createHold = async () => {
+    if (!session) return
+    const j = await api('/holds', { amount: 5, vendor: 'vendor2', description: 'refundable cup deposit' })
+    setHolds((h) => [...h, j.hold])
+    // Attendee pays the hold invoice (locked until settle/cancel).
+    await api('/pay', { sessionId: session.id, amount: 5, vendor: 'vendor2', invoice: j.invoice.invoice_address })
+    setHolds((h) => h.map((i) => (i.id === j.hold.id ? { ...i, status: 'locked (Received)' } : i)))
+  }
+
+  const refresh = useCallback(async () => {
+    try {
+      const r = await fetch('/api/nodes/live')
+      setNodes(await r.json() as Nodes)
+    } catch {
+      setMessage('Live inspector unavailable — is hub-api running?')
+    }
+  }, [])
+
+  useEffect(() => {
+    refresh()
+    const t = setInterval(refresh, 3000)
+    return () => clearInterval(t)
+  }, [refresh])
+
+  const pct = session ? Math.min(100, (session.spent / session.maxBudget) * 100) : 0
+
+  return (
+    <main>
+      <header>
+        <p className="eyebrow">ZEROBREAK · LIVE FIBER VENUE</p>
+        <h1>Zero-breakage venue pass.</h1>
+        <p>One bounded event tab across independent Fiber vendor nodes, with refundable holds, visible failure recovery, and a real 1-tap unspent refund.</p>
+      </header>
+
+      <section className="grid">
+        <article>
+          <h2>Attendee Pass</h2>
+          <div className="ticket"><span>CKB TESTNET · EVENT PASS</span><strong>Night Market Demo</strong><em>Refundable venue credit — no trapped balance</em></div>
+          <button disabled={busy !== '' || Boolean(session)} onClick={start}>Authorize $40 venue tab</button>
+          {session && (
+            <>
+              <div className="meter"><span style={{ width: `${pct}%` }} /></div>
+              <p>${session.spent} of ${session.maxBudget} spent · ${session.maxBudget - session.spent} refundable</p>
+              <div className="actions">
+                <button disabled={busy !== ''} onClick={() => act('Pay Vendor 1 · $5', () => payVendor('vendor1'))}>Pay Vendor 1 · $5</button>
+                <button disabled={busy !== ''} onClick={() => act('Pay Vendor 2 · $5', () => payVendor('vendor2'))}>Pay Vendor 2 · $5</button>
+              </div>
+              <button disabled={busy !== ''} onClick={() => act('Create refundable hold · $5', createHold)}>Create refundable hold · $5</button>
+              <button className="secondary" disabled={busy !== ''} onClick={() => act('1-Tap Refund', async () => {
+                const j = await api('/refund', { sessionId: session.id })
+                setMessage(`Refund recorded: ${j.amount} CKB available for the attendee’s external invoice/address (destination: ${j.destination}).`)
+              })}>1-Tap Refund</button>
+            </>
+          )}
+        </article>
+
+        <article>
+          <h2>Vendor POS</h2>
+          {holds.length === 0 && <p className="muted">No active holds. Create one from the Attendee Pass, then settle on pickup or cancel if sold out.</p>}
+          {holds.map((h) => (
+            <div className="hold" key={h.id}>
+              <div><b>Hold · ${h.amount} · {h.vendor}</b><span>{h.status}</span></div>
+              <div className="actions">
+                <button disabled={busy !== ''} onClick={() => act(`Settle hold ${h.id.slice(0, 8)} (pickup QR)`, async () => {
+                  const j = await api(`/holds/${h.id}/settle`)
+                  setHolds((x) => x.map((i) => (i.id === h.id ? { ...i, status: 'settled' } : i)))
+                  void j
+                })}>Settle Pickup</button>
+                <button disabled={busy !== ''} onClick={() => act(`Cancel hold ${h.id.slice(0, 8)} (sold out)`, async () => {
+                  const j = await api(`/holds/${h.id}/cancel`)
+                  setHolds((x) => x.map((i) => (i.id === h.id ? { ...i, status: 'cancelled' } : i)))
+                  void j
+                })}>Cancel Hold</button>
+              </div>
+            </div>
+          ))}
+        </article>
+
+        <article>
+          <h2>Judge Controls</h2>
+          <div className="actions">
+            <button disabled={busy !== ''} onClick={() => act('Inject Route Failure', async () => {
+              await api('/demo/fault', { enabled: true })
+              setMessage('Fault injected: /api/pay returns 503 until reset. (Protocol-level isolation: fiber-forge fault peer-partition.)')
+            })}>Inject Route Failure</button>
+            <button disabled={busy !== ''} onClick={() => act('Reset Demo', async () => {
+              await api('/demo/reset')
+              setMessage('API fault cleared. Live topology reset is driven by fiber-forge off-chain rebalance — see docs/evidence.')
+            })}>Reset Demo</button>
+          </div>
+          <p className="status">{message}</p>
+        </article>
+
+        <article>
+          <h2>Live Fiber Node Inspector</h2>
+          <div className="inspector">
+            {nodes?.nodes.map((n) => (
+              <div key={n.name} className="node">
+                <b>{n.name}</b>
+                <code title={n.node.pubkey}>{n.node.pubkey?.slice(0, 10)}…</code>
+                {n.channels.channels.map((c) => (
+                  <span key={c.channel_id} title={c.channel_id}>
+                    {String(c.state?.state_name ?? c.state)} · local {parseInt(c.local_balance ?? '0x0', 16).toFixed(0)} CKB · pending {c.pending_tlcs.length}
+                  </span>
+                ))}
+              </div>
+            ))}
+          </div>
+        </article>
+      </section>
+    </main>
+  )
+}
