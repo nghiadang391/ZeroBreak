@@ -1,0 +1,14 @@
+{
+  "gate": 3,
+  "environment": "local-forge",
+  "status": "FALLBACK_STANDARD_SPORE",
+  "timebox_hours": 3,
+  "checks": {
+    "ccc_sdk": "NOT_RUN",
+    "spore_sdk": "NOT_RUN",
+    "custom_resale_cap": "NOT_RUN"
+  },
+  "mvp": "Use a standard Spore DOB or CKB testnet ticket asset; do not claim resale-cap enforcement.",
+  "stretch": "Custom resale-cap/organizer-royalty type script is Week-2 only.",
+  "reason": "Gate 3 requires CKB testnet credentials and a deployed script transaction; no fabricated transaction IDs are recorded."
+}

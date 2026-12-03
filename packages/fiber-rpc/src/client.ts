@@ -23,9 +23,19 @@ export function ckbHash256(preimageHex: string): string {
   return `0x${blake2bHex(bytes, null, 32, null, Buffer.from('ckb-default-hash'))}`
 }
 
-export function ckbToHex(amountCkb: number): string {
-  if (!Number.isInteger(amountCkb) || amountCkb < 0) throw new Error('amountCkb must be a non-negative integer')
-  return `0x${amountCkb.toString(16)}`
+/** Convert a CKB amount to the shannon integer expected by FNN invoice/channel RPCs. */
+export function ckbToShannonsHex(amountCkb: number): string {
+  if (!Number.isFinite(amountCkb) || amountCkb < 0) throw new Error('amountCkb must be non-negative')
+  const shannons = BigInt(Math.round(amountCkb * 100_000_000))
+  return `0x${shannons.toString(16)}`
+}
+/** Convert a count/timeout integer to the ordinary hex encoding used by FNN. */
+export function integerToHex(value: number): string {
+  if (!Number.isInteger(value) || value < 0) throw new Error('value must be a non-negative integer')
+  return `0x${value.toString(16)}`
+}
+export function shannonsToCkb(value: string | number | bigint): number {
+  return Number(BigInt(value)) / 100_000_000
 }
 
 export interface FnnNodeInfo {
@@ -140,9 +150,9 @@ export class FnnClient {
   newInvoice(params: NewInvoiceParams = {}): Promise<FnnNewInvoiceResult> {
     const { amountCkb = 0, currency = 'Fibd', description, expirySeconds = 3600, paymentHash, preimage } = params
     const body: Record<string, unknown> = {
-      amount: ckbToHex(amountCkb),
+      amount: ckbToShannonsHex(amountCkb),
       currency,
-      expiry: ckbToHex(expirySeconds),
+      expiry: integerToHex(expirySeconds),
     }
     if (description) body.description = description
     if (paymentHash) body.payment_hash = paymentHash
@@ -157,7 +167,7 @@ export class FnnClient {
   cancelInvoice(paymentHash: string): Promise<unknown> { return this.call('cancel_invoice', { payment_hash: paymentHash }) }
   /** Async: returns immediately with status "Created". Poll getPayment() for the final state. */
   sendPayment(invoiceAddress: string, timeoutSeconds = 60): Promise<FnnPayment> {
-    return this.call('send_payment', { invoice: invoiceAddress, timeout_seconds: ckbToHex(timeoutSeconds) })
+    return this.call('send_payment', { invoice: invoiceAddress, timeout_seconds: integerToHex(timeoutSeconds) })
   }
   getPayment(paymentHash: string): Promise<FnnPayment> { return this.call('get_payment', { payment_hash: paymentHash }) }
   /** Poll getPayment until Success/Failed. Rejects after timeoutMs (default 60s). */

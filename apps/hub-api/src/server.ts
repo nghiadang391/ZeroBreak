@@ -1,9 +1,9 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { FnnClient, ckbHash256, ckbToHex, type FnnPayment, type FnnGetInvoiceResult } from '@zerobreak/fiber-rpc'
+import { FnnClient, ckbHash256, type FnnPayment } from '@zerobreak/fiber-rpc'
 
 export type Session = { id: string; maxBudget: number; spent: number; expiresAt: number; revoked: boolean }
-export type Hold = { id: string; paymentHash: string; preimage: string; amount: number; vendor: 'vendor1' | 'vendor2'; status: 'pending' | 'settled' | 'cancelled' }
+export type Hold = { id: string; paymentHash: string; preimage: string; amount: number; vendor: 'vendor1' | 'vendor2'; sessionId?: string; status: 'pending' | 'settled' | 'cancelled' }
 type PaymentRecord = { at: string; vendor: string; amount: number; payment: FnnPayment }
 
 export const sessions = new Map<string, Session>()
@@ -46,21 +46,47 @@ export function buildApp(): FastifyInstance {
     if (faultInjected) return reply.code(503).send({ error: 'deliberate route failure: Vendor 2 is isolated', faultInjected: true })
     const amount = Number(req.body.amount ?? 5); const session = ensureSession(req.body, amount); const target = ensureVendor(req.body.vendor)
     if (!req.body.invoice) throw new Error('invoice required (use a real Fiber invoice from the vendor POS)')
-    const started = await clients.hub.sendPayment(req.body.invoice); const payment = started.payment_hash ? await clients.hub.waitForPayment(started.payment_hash) : started
-    const record = { at: new Date().toISOString(), vendor: target, amount, payment }; payments.push(record)
-    return { session, vendor: target, payment, latencyMs: 0 }
+    const startedAt = Date.now()
+    try {
+      const started = await clients.hub.sendPayment(req.body.invoice)
+      const payment = started.payment_hash ? await clients.hub.waitForPayment(started.payment_hash) : started
+      const record = { at: new Date().toISOString(), vendor: target, amount, payment }; payments.push(record)
+      return { session, vendor: target, payment, latencyMs: Date.now() - startedAt }
+    } catch (error) {
+      session.spent -= amount
+      const message = error instanceof Error ? error.message : String(error)
+      if (/already|paid|duplicate|invoice/i.test(message)) return reply.code(409).send({ error: message, code: 'INVOICE_NOT_PAYABLE', session })
+      throw error
+    }
   })
 
   app.post<{ Params: { vendor: string }; Body: { amount?: number; description?: string } }>('/api/vendors/:vendor/invoice', async (req) => {
     const vendor = ensureVendor(req.params.vendor)
     return getVendor(vendor).newInvoice({ amountCkb: Number(req.body.amount ?? 5), description: req.body.description ?? 'ZeroBreak stall charge' })
   })
-  app.post<{ Body: { amount?: number; vendor?: string; description?: string } }>('/api/holds', async (req, reply) => {
-    const amount = Number(req.body.amount ?? 5); const vendor = ensureVendor(req.body.vendor); const secret = preimage(); const paymentHash = ckbHash256(secret)
-    const invoice = await getVendor(vendor).newInvoice({ amountCkb: amount, paymentHash, description: req.body.description ?? 'ZeroBreak refundable pickup/deposit' })
-    const hold: Hold = { id: randomUUID(), paymentHash, preimage: secret, amount, vendor, status: 'pending' }; holds.set(hold.id, hold)
-    return reply.code(201).send({ hold, invoice })
+  app.post<{ Body: { amount?: number; vendor?: string; description?: string; sessionId?: string } }>('/api/holds', async (req, reply) => {
+    const amount = Number(req.body.amount ?? 5); const vendor = ensureVendor(req.body.vendor)
+    if (req.body.sessionId) authorizeSpend(req.body.sessionId, amount)
+    const secret = preimage(); const paymentHash = ckbHash256(secret)
+    try {
+      const invoice = await getVendor(vendor).newInvoice({ amountCkb: amount, paymentHash, description: req.body.description ?? 'ZeroBreak refundable pickup/deposit' })
+      const hold: Hold = { id: randomUUID(), paymentHash, preimage: secret, amount, vendor, sessionId: req.body.sessionId, status: 'pending' }; holds.set(hold.id, hold)
+      return reply.code(201).send({ hold, invoice, session: req.body.sessionId ? sessions.get(req.body.sessionId) : undefined })
+    } catch (error) {
+      if (req.body.sessionId) sessions.get(req.body.sessionId)!.spent -= amount
+      throw error
+    }
   })
+  app.post<{ Params: { id: string } }>('/api/holds/:id/lock', async (req) => {
+    const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`)
+    const invoice = await getVendor(hold.vendor).getInvoice(hold.paymentHash)
+    if (invoice.status !== 'Open') throw new Error(`hold invoice is ${invoice.status}`)
+    const started = await clients.hub.sendPayment(invoice.invoice_address)
+    const locked = await getVendor(hold.vendor).waitForInvoiceLock(hold.paymentHash)
+    return { hold, payment: started, invoice: locked }
+  })
+  app.post<{ Params: { id: string } }>('/api/holds/:id/settle', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).settleInvoice(hold.paymentHash, hold.preimage); hold.status = 'settled'; return { hold, result } })
+  app.post<{ Params: { id: string } }>('/api/holds/:id/cancel', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).cancelInvoice(hold.paymentHash); hold.status = 'cancelled'; if (hold.sessionId) { const session = sessions.get(hold.sessionId); if (session) session.spent = Math.max(0, session.spent - hold.amount) }; return { hold, session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result } })
   app.post<{ Params: { id: string } }>('/api/holds/:id/settle', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).settleInvoice(hold.paymentHash, hold.preimage); hold.status = 'settled'; return { hold, result } })
   app.post<{ Params: { id: string } }>('/api/holds/:id/cancel', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).cancelInvoice(hold.paymentHash); hold.status = 'cancelled'; return { hold, result } })
   app.post<{ Body: { sessionId?: string; destination?: string } }>('/api/refund', async (req) => { if (!req.body.sessionId) throw new Error('sessionId required'); return { ok: true, amount: remainingBalance(req.body.sessionId), destination: req.body.destination ?? 'invoice-required', note: 'External invoice/address delivery is the configured refund boundary.' } })
