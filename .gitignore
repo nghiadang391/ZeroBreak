@@ -5,3 +5,7 @@ dist/
 .bin/fnn
 runtime/
 .claude/settings.local.json
+
+.bin/
+.testnet-data/
+.env.testnet

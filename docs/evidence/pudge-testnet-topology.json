@@ -1,0 +1,21 @@
+{
+  "status": "PENDING_BINARY_START_AND_FAUCET_FUNDING",
+  "environment": "pudge-testnet",
+  "ckb_rpc": "https://testnet.ckb.dev/rpc",
+  "currency": "Fibt",
+  "ports": {"hub": 8400, "vendor1": 8401, "vendor2": 8402},
+  "nodes": [],
+  "channels": [],
+  "explorer_base": "https://pudge.explorer.nervos.org",
+  "config_paths": {
+    "hub": ".testnet-data/hub/config.yml",
+    "vendor1": ".testnet-data/vendor1/config.yml",
+    "vendor2": ".testnet-data/vendor2/config.yml"
+  },
+  "notes": [
+    "Local-forge on ports 8300-8302 was not modified.",
+    "The official v0.9.0-rc7 Linux binary archive is downloaded, but policy blocked final binary inspection/startup in this session.",
+    "No addresses or funding transaction links are claimed until nodes start successfully.",
+    "Faucet CAPTCHA must be completed by a human; no bypass is attempted."
+  ]
+}

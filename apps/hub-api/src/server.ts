@@ -87,10 +87,44 @@ export function buildApp(): FastifyInstance {
   })
   app.post<{ Params: { id: string } }>('/api/holds/:id/settle', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).settleInvoice(hold.paymentHash, hold.preimage); hold.status = 'settled'; return { hold, result } })
   app.post<{ Params: { id: string } }>('/api/holds/:id/cancel', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).cancelInvoice(hold.paymentHash); hold.status = 'cancelled'; if (hold.sessionId) { const session = sessions.get(hold.sessionId); if (session) session.spent = Math.max(0, session.spent - hold.amount) }; return { hold, session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result } })
-  app.post<{ Body: { sessionId?: string; destination?: string } }>('/api/refund', async (req) => { if (!req.body.sessionId) throw new Error('sessionId required'); return { ok: true, amount: remainingBalance(req.body.sessionId), destination: req.body.destination ?? 'invoice-required', note: 'External invoice/address delivery is the configured refund boundary.' } })
+  app.post<{ Body: { sessionId?: string; destination?: string; invoice?: string } }>('/api/refund', async (req, reply) => {
+    if (!req.body.sessionId) throw new Error('sessionId required')
+    const amount = remainingBalance(req.body.sessionId)
+    if (!req.body.invoice) return { ok: true, amount, destination: req.body.destination ?? 'invoice-required', note: 'Provide a Fiber invoice to receive the refundable session balance.' }
+    if (amount <= 0) return reply.code(409).send({ error: 'no refundable balance remains', amount })
+    const shannons = BigInt(Math.floor(amount * 100_000_000))
+    const invoice = await clients.hub.parseInvoice(req.body.invoice)
+    if (BigInt(invoice.invoice.amount) > shannons) return reply.code(409).send({ error: 'invoice exceeds refundable balance', amount })
+    const started = await clients.hub.sendPayment(req.body.invoice)
+    const payment = started.payment_hash ? await clients.hub.waitForPayment(started.payment_hash) : started
+    if (payment.status !== 'Success') return reply.code(502).send({ error: 'refund payment did not settle', payment })
+    const session = sessions.get(req.body.sessionId)!
+    session.spent = session.maxBudget
+    return { ok: true, amount, paid: true, payment, destination: req.body.destination ?? 'fiber-invoice' }
+  })
 
   app.post<{ Body: { enabled?: boolean } }>('/api/demo/fault', async (req) => { faultInjected = req.body?.enabled ?? true; return { faultInjected, note: 'API-side deterministic failure gate; use fiber-forge fault for protocol-level isolation.' } })
-  app.post('/api/demo/reset', async () => { faultInjected = false; return { ok: true, faultInjected, note: 'Reset uses configured off-chain reverse rebalance; no fake channel reset is claimed.' } })
+  app.post('/api/demo/reset', async () => {
+    faultInjected = false
+    const rebalances: Array<{ vendor: string; amountShannons: string; status: string; error?: string }> = []
+    for (const name of ['vendor1', 'vendor2'] as const) {
+      try {
+        const { channels } = await getVendor(name).listChannels()
+        const ready = channels.find((c) => c.state?.state_name === 'ChannelReady')
+        if (!ready) { rebalances.push({ vendor: name, amountShannons: '0', status: 'skipped-no-ready-channel' }); continue }
+        const available = BigInt(ready.local_balance) - 100_000_000n
+        if (available <= 0n) { rebalances.push({ vendor: name, amountShannons: '0', status: 'skipped-no-reverse-liquidity' }); continue }
+        const amountShannons = available > 10_000_000_000n ? 10_000_000_000n : available
+        const hubInvoice = await clients.hub.newInvoice({ amountCkb: Number(amountShannons) / 100_000_000, description: `ZeroBreak reset ${name} ${randomUUID()}` })
+        const started = await getVendor(name).sendPayment(hubInvoice.invoice_address)
+        const final = started.payment_hash ? await getVendor(name).waitForPayment(started.payment_hash, { timeoutMs: 15_000, pollMs: 500 }) : started
+        rebalances.push({ vendor: name, amountShannons: `0x${amountShannons.toString(16)}`, status: final.status })
+      } catch (error) {
+        rebalances.push({ vendor: name, amountShannons: '0', status: 'failed', error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    return { ok: true, faultInjected, rebalances, note: 'Best-effort off-chain vendor-to-hub reverse payments using measured available local balance.' }
+  })
   app.get('/api/nodes/live', async () => {
     const nodes = await Promise.all(Object.entries(clients).map(async ([name, client]) => ({ name, node: await client.nodeInfo(), channels: await client.listChannels() })))
     return { nodes, payments: payments.slice(-20), faultInjected }
