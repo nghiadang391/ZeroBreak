@@ -4,3 +4,4 @@ dist/
 .env
 .bin/fnn
 runtime/
+.claude/settings.local.json

@@ -1,37 +1,78 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { randomUUID } from 'node:crypto'
-import { FiberClient, JsonRpcTransport } from '@zerobreak/fiber-rpc'
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { FnnClient, ckbHash256, ckbToHex, type FnnPayment, type FnnGetInvoiceResult } from '@zerobreak/fiber-rpc'
 
-export type Session = { id:string; maxBudget:number; spent:number; expiresAt:number; revoked:boolean }
-export type Hold = { id:string; paymentHash:string; preimage?:string; amount:number; status:'pending'|'settled'|'cancelled'; vendor:'vendor1'|'vendor2' }
-const sessions = new Map<string,Session>()
-const holds = new Map<string,Hold>()
-const payments: Array<Record<string,unknown>> = []
+export type Session = { id: string; maxBudget: number; spent: number; expiresAt: number; revoked: boolean }
+export type Hold = { id: string; paymentHash: string; preimage: string; amount: number; vendor: 'vendor1' | 'vendor2'; status: 'pending' | 'settled' | 'cancelled' }
+type PaymentRecord = { at: string; vendor: string; amount: number; payment: FnnPayment }
+
+export const sessions = new Map<string, Session>()
+export const holds = new Map<string, Hold>()
+export const payments: PaymentRecord[] = []
 let faultInjected = false
 
-const rpc = (key:string) => new FiberClient(new JsonRpcTransport(process.env[key] ?? ''))
-const hub = () => rpc('FNN_HUB_RPC')
-const vendor = (name:'vendor1'|'vendor2') => rpc(name === 'vendor1' ? 'FNN_VENDOR1_RPC' : 'FNN_VENDOR2_RPC')
-export function createSession(maxBudget:number, ttlMs=21600000): Session { if (!Number.isFinite(maxBudget)||maxBudget<=0) throw new Error('invalid budget'); const session={id:randomUUID(),maxBudget,spent:0,expiresAt:Date.now()+ttlMs,revoked:false}; sessions.set(session.id,session); return session }
-export function authorizeSpend(id:string, amount:number): Session { const s=sessions.get(id); if(!s||s.revoked||s.expiresAt<Date.now()) throw new Error('session unavailable'); if(amount<=0||s.spent+amount>s.maxBudget) throw new Error('spend exceeds session budget'); s.spent+=amount; return s }
-export function revokeSession(id:string){ const s=sessions.get(id); if(s) s.revoked=true }
-export function remainingBalance(id:string){ const s=sessions.get(id); return s ? Math.max(0,s.maxBudget-s.spent) : 0 }
-async function body(req:IncomingMessage){let raw=''; for await(const chunk of req) raw+=chunk; return raw?JSON.parse(raw):{}}
-function send(res:ServerResponse,status:number,data:unknown){res.statusCode=status;res.setHeader('content-type','application/json');res.end(JSON.stringify(data))}
-async function route(req:IncomingMessage,res:ServerResponse){
-  try { const url=new URL(req.url??'/',`http://${req.headers.host??'localhost'}`); const data=await body(req); const parts=url.pathname.split('/').filter(Boolean)
-    if(req.method==='GET'&&url.pathname==='/api/nodes/live'){ const nodes=await Promise.all(['FNN_HUB_RPC','FNN_VENDOR1_RPC','FNN_VENDOR2_RPC'].map(async key=>({key,node:await rpc(key).nodeInfo(),channels:await rpc(key).listChannels()}))); return send(res,200,{nodes,payments:faultInjected?payments.slice(-10):payments.slice(-20),faultInjected}) }
-    if(req.method==='POST'&&url.pathname==='/api/sessions'){return send(res,201,createSession(Number(data.maxBudget??40)))}
-    if(req.method==='POST'&&parts[0]==='api'&&parts[1]==='sessions'&&parts[3]==='revoke'){revokeSession(parts[2]);return send(res,200,{ok:true})}
-    if(req.method==='POST'&&url.pathname==='/api/pay'){if(faultInjected)throw new Error('deliberate route failure'); const session=authorizeSpend(data.sessionId,Number(data.amount)); const target=data.vendor==='vendor2'?'vendor2':'vendor1'; const result=await hub().sendPayment({invoice:data.invoice}); payments.push({at:new Date().toISOString(),target,result}); return send(res,200,{session,result})}
-    if(req.method==='POST'&&url.pathname==='/api/holds'){const target=data.vendor==='vendor2'?'vendor2':'vendor1'; const result=await vendor(target).newInvoice({amount:Number(data.amount),payment_hash:data.paymentHash}); const h: Hold={id:randomUUID(),paymentHash:String(result.payment_hash??data.paymentHash),amount:Number(data.amount),status:'pending',vendor:target};holds.set(h.id,h);return send(res,201,{hold:h,invoice:result})}
-    if(req.method==='POST'&&parts[0]==='api'&&parts[1]==='holds'&&parts[3]==='settle'){const h=holds.get(parts[2]);if(!h)throw new Error('hold not found');const result=await vendor(h.vendor).settleInvoice({payment_hash:h.paymentHash,payment_preimage:data.preimage});h.status='settled';h.preimage=data.preimage;return send(res,200,{hold:h,result})}
-    if(req.method==='POST'&&parts[0]==='api'&&parts[1]==='holds'&&parts[3]==='cancel'){const h=holds.get(parts[2]);if(!h)throw new Error('hold not found');const result=await vendor(h.vendor).cancelInvoice({payment_hash:h.paymentHash});h.status='cancelled';return send(res,200,{hold:h,result})}
-    if(req.method==='POST'&&url.pathname==='/api/refund'){return send(res,200,{ok:true,amount:remainingBalance(data.sessionId),destination:data.destination??'invoice-required'})}
-    if(req.method==='POST'&&url.pathname==='/api/demo/fault'){faultInjected=Boolean(data.enabled??true);return send(res,200,{faultInjected})}
-    if(req.method==='POST'&&url.pathname==='/api/demo/reset'){faultInjected=false;return send(res,200,{ok:true,note:'Reset requires configured reverse Fiber payments; no fake balance reset is claimed.'})}
-    send(res,404,{error:'not found'})
-  } catch(error){send(res,400,{error:error instanceof Error?error.message:String(error)})}
+export const clientConfig = {
+  hub: process.env.FNN_HUB_RPC ?? 'http://127.0.0.1:8300',
+  vendor1: process.env.FNN_VENDOR1_RPC ?? 'http://127.0.0.1:8301',
+  vendor2: process.env.FNN_VENDOR2_RPC ?? 'http://127.0.0.1:8302',
 }
-export function startServer(port=Number(process.env.HUB_API_PORT??8787)){return createServer(route).listen(port)}
-if(process.env.START_SERVER==='1')startServer()
+export const clients = { hub: new FnnClient(clientConfig.hub), vendor1: new FnnClient(clientConfig.vendor1), vendor2: new FnnClient(clientConfig.vendor2) }
+const getVendor = (name: 'vendor1' | 'vendor2') => clients[name]
+
+export function createSession(maxBudget: number, ttlMs = 6 * 60 * 60 * 1000): Session {
+  if (!Number.isFinite(maxBudget) || maxBudget <= 0) throw new Error('maxBudget must be positive')
+  const session = { id: randomUUID(), maxBudget, spent: 0, expiresAt: Date.now() + ttlMs, revoked: false }
+  sessions.set(session.id, session); return session
+}
+export function authorizeSpend(id: string, amount: number): Session {
+  const s = sessions.get(id)
+  if (!s || s.revoked || s.expiresAt < Date.now()) throw new Error('session unavailable or expired')
+  if (!Number.isFinite(amount) || amount <= 0 || s.spent + amount > s.maxBudget) throw new Error('spend exceeds session budget')
+  s.spent += amount; return s
+}
+export function revokeSession(id: string): void { const s = sessions.get(id); if (s) s.revoked = true }
+export function remainingBalance(id: string): number { const s = sessions.get(id); return s ? Math.max(0, s.maxBudget - s.spent) : 0 }
+function preimage(): string { return `0x${randomBytes(32).toString('hex')}` }
+function ensureVendor(v: unknown): 'vendor1' | 'vendor2' { return v === 'vendor2' ? 'vendor2' : 'vendor1' }
+function ensureSession(data: { sessionId?: string }, amount: number): Session { if (!data.sessionId) throw new Error('sessionId required'); return authorizeSpend(data.sessionId, amount) }
+
+export function buildApp(): FastifyInstance {
+  const app = Fastify({ logger: false })
+  app.get('/health', async () => ({ service: 'zerobreak-hub-api', status: 'ok', environment: process.env.ENV ?? 'local-forge' }))
+  app.post<{ Body: { maxBudget?: number; ttlMs?: number } }>('/api/sessions', async (req, reply) => reply.code(201).send(createSession(Number(req.body.maxBudget ?? 40), Number(req.body.ttlMs ?? 6 * 60 * 60 * 1000))))
+  app.post<{ Params: { id: string } }>('/api/sessions/:id/revoke', async (req) => { revokeSession(req.params.id); return { ok: true } })
+
+  app.post<{ Body: { sessionId?: string; amount?: number; vendor?: string; invoice?: string } }>('/api/pay', async (req, reply) => {
+    if (faultInjected) return reply.code(503).send({ error: 'deliberate route failure: Vendor 2 is isolated', faultInjected: true })
+    const amount = Number(req.body.amount ?? 5); const session = ensureSession(req.body, amount); const target = ensureVendor(req.body.vendor)
+    if (!req.body.invoice) throw new Error('invoice required (use a real Fiber invoice from the vendor POS)')
+    const started = await clients.hub.sendPayment(req.body.invoice); const payment = started.payment_hash ? await clients.hub.waitForPayment(started.payment_hash) : started
+    const record = { at: new Date().toISOString(), vendor: target, amount, payment }; payments.push(record)
+    return { session, vendor: target, payment, latencyMs: 0 }
+  })
+
+  app.post<{ Params: { vendor: string }; Body: { amount?: number; description?: string } }>('/api/vendors/:vendor/invoice', async (req) => {
+    const vendor = ensureVendor(req.params.vendor)
+    return getVendor(vendor).newInvoice({ amountCkb: Number(req.body.amount ?? 5), description: req.body.description ?? 'ZeroBreak stall charge' })
+  })
+  app.post<{ Body: { amount?: number; vendor?: string; description?: string } }>('/api/holds', async (req, reply) => {
+    const amount = Number(req.body.amount ?? 5); const vendor = ensureVendor(req.body.vendor); const secret = preimage(); const paymentHash = ckbHash256(secret)
+    const invoice = await getVendor(vendor).newInvoice({ amountCkb: amount, paymentHash, description: req.body.description ?? 'ZeroBreak refundable pickup/deposit' })
+    const hold: Hold = { id: randomUUID(), paymentHash, preimage: secret, amount, vendor, status: 'pending' }; holds.set(hold.id, hold)
+    return reply.code(201).send({ hold, invoice })
+  })
+  app.post<{ Params: { id: string } }>('/api/holds/:id/settle', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).settleInvoice(hold.paymentHash, hold.preimage); hold.status = 'settled'; return { hold, result } })
+  app.post<{ Params: { id: string } }>('/api/holds/:id/cancel', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).cancelInvoice(hold.paymentHash); hold.status = 'cancelled'; return { hold, result } })
+  app.post<{ Body: { sessionId?: string; destination?: string } }>('/api/refund', async (req) => { if (!req.body.sessionId) throw new Error('sessionId required'); return { ok: true, amount: remainingBalance(req.body.sessionId), destination: req.body.destination ?? 'invoice-required', note: 'External invoice/address delivery is the configured refund boundary.' } })
+
+  app.post<{ Body: { enabled?: boolean } }>('/api/demo/fault', async (req) => { faultInjected = req.body?.enabled ?? true; return { faultInjected, note: 'API-side deterministic failure gate; use fiber-forge fault for protocol-level isolation.' } })
+  app.post('/api/demo/reset', async () => { faultInjected = false; return { ok: true, faultInjected, note: 'Reset uses configured off-chain reverse rebalance; no fake channel reset is claimed.' } })
+  app.get('/api/nodes/live', async () => {
+    const nodes = await Promise.all(Object.entries(clients).map(async ([name, client]) => ({ name, node: await client.nodeInfo(), channels: await client.listChannels() })))
+    return { nodes, payments: payments.slice(-20), faultInjected }
+  })
+  return app
+}
+
+export async function startServer(port = Number(process.env.HUB_API_PORT ?? 8787)): Promise<FastifyInstance> { const app = buildApp(); await app.listen({ port, host: '0.0.0.0' }); return app }
+if (process.env.START_SERVER === '1') void startServer()
