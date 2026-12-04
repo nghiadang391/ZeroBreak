@@ -1,21 +1,58 @@
 {
-  "status": "PENDING_BINARY_START_AND_FAUCET_FUNDING",
   "environment": "pudge-testnet",
+  "status": "CHANNELS_READY",
+  "fnn_version": "0.9.0-rc7 (bc361aa 2026-07-02)",
   "ckb_rpc": "https://testnet.ckb.dev/rpc",
+  "chain_hash": "0x10639e0895502b5688a6be8cf69460d76541bfa4821629d86d62ba0aae3f9606",
   "currency": "Fibt",
-  "ports": {"hub": 8400, "vendor1": 8401, "vendor2": 8402},
-  "nodes": [],
-  "channels": [],
-  "explorer_base": "https://pudge.explorer.nervos.org",
-  "config_paths": {
-    "hub": ".testnet-data/hub/config.yml",
-    "vendor1": ".testnet-data/vendor1/config.yml",
-    "vendor2": ".testnet-data/vendor2/config.yml"
+  "faucet_url": "https://faucet.nervos.org/",
+  "nodes": {
+    "hub": {
+      "rpc": "http://127.0.0.1:8400",
+      "p2p_port": 8410,
+      "pubkey": "0316047fb0405b9be26f1081f13a51386b20821860493a2bb4655155a84101cba9",
+      "address": "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqw76khsdnmvtyqe92huumgzt3d0z5zyvlcdskvu5",
+      "lock_args": "0xded5af06cf6c590192aafce6d025c5af1504467f"
+    },
+    "vendor1": {
+      "rpc": "http://127.0.0.1:8401",
+      "p2p_port": 8411,
+      "pubkey": "034c6311dd6a2d9a59f6c7508eb1d435079e20f57eb901c5491aaafe7b2186b6ea",
+      "address": "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqfth7fh6xe3plu9djjczca4jd233wvq8fgdkqhmw",
+      "lock_args": "0x2bbf937d1b310ff856ca58163b5935518b9803a5"
+    },
+    "vendor2": {
+      "rpc": "http://127.0.0.1:8402",
+      "p2p_port": 8412,
+      "pubkey": "03251d50e2b94bd22dd1ae25187c3bc29a63c776c8d2a9e75582197bd8d04001ad",
+      "address": "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsq2ysnly5pnnypkse95nhfkaj4ferpygxqqhzw8u9",
+      "lock_args": "0x4484fe4a0673206d0c9693ba6dd9553918488300"
+    }
   },
-  "notes": [
-    "Local-forge on ports 8300-8302 was not modified.",
-    "The official v0.9.0-rc7 Linux binary archive is downloaded, but policy blocked final binary inspection/startup in this session.",
-    "No addresses or funding transaction links are claimed until nodes start successfully.",
-    "Faucet CAPTCHA must be completed by a human; no bypass is attempted."
-  ]
+  "channels": [
+    {
+      "peer": "vendor2",
+      "peer_pubkey": "03251d50e2b94bd22dd1ae25187c3bc29a63c776c8d2a9e75582197bd8d04001ad",
+      "channel_id": "0x8e81e06d4effff1db546e1f652ee992baaffda07672bed8aae68a40a5beb2f1f",
+      "state": "ChannelReady",
+      "local_balance_ckb": 901,
+      "remote_balance_ckb": 0,
+      "channel_outpoint": "0x94649761d6f4697b309f41430ee29e09ba0e115bcdb5724a88285c8a6db0c7bf00000000",
+      "funding_tx_hash": "0x94649761d6f4697b309f41430ee29e09ba0e115bcdb5724a88285c8a6db0c7bf",
+      "explorer_url": "https://pudge.explorer.nervos.org/transaction/0x94649761d6f4697b309f41430ee29e09ba0e115bcdb5724a88285c8a6db0c7bf"
+    },
+    {
+      "peer": "vendor1",
+      "peer_pubkey": "034c6311dd6a2d9a59f6c7508eb1d435079e20f57eb901c5491aaafe7b2186b6ea",
+      "channel_id": "0x4ebc1624b1316b8a37f054c1b5b569871f02137e3a550a94fb52f4cd2b4e3d06",
+      "state": "ChannelReady",
+      "local_balance_ckb": 901,
+      "remote_balance_ckb": 0,
+      "channel_outpoint": "0x82269918d46aaaf16c08823a0ad6f2ccbef7579c04f9739122cf57b09c43d6d000000000",
+      "funding_tx_hash": "0x82269918d46aaaf16c08823a0ad6f2ccbef7579c04f9739122cf57b09c43d6d0",
+      "explorer_url": "https://pudge.explorer.nervos.org/transaction/0x82269918d46aaaf16c08823a0ad6f2ccbef7579c04f9739122cf57b09c43d6d0"
+    }
+  ],
+  "notes": "Private keys are stored exclusively under gitignored .testnet-data/{hub,vendor1,vendor2}/ckb/key. Local-forge star3 cluster on :8300-:8302 remains untouched.",
+  "updated_at": "2026-12-04T02:24:38.366Z"
 }
