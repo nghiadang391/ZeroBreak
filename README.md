@@ -18,7 +18,8 @@ At festivals, conferences, night markets, and campus fairs, closed-loop cashless
 ---
 
 ## Live Official CKB Public Testnet (`Pudge`) Proof
-Our 3-node `FNN v0.9.0-rc7` cluster is live on **CKB Public Pudge Testnet** (`https://testnet.ckb.dev/rpc`, currency `Fibt`), with publicly verifiable channel funding transactions:
+Our 3-node `FNN v0.9.0-rc7` cluster and Event Pass cell are live on **CKB Public Pudge Testnet** (`https://testnet.ckb.dev/rpc`, currency `Fibt`), with publicly verifiable transactions:
+- **On-Chain Event Pass (`ZB-MX9VAW1X`):** [`0x2ca78186...25c5a9`](https://pudge.explorer.nervos.org/transaction/0x2ca78186f6ca51c6b3b551cd69196af44843d183e8236fd1917a108cb825c5a9)
 - **Hub ↔ Vendor 1 (`ChannelReady`, 901 CKB spendable):** [`0x82269918...43d6d0`](https://pudge.explorer.nervos.org/transaction/0x82269918d46aaaf16c08823a0ad6f2ccbef7579c04f9739122cf57b09c43d6d0)
 - **Hub ↔ Vendor 2 (`ChannelReady`, 901 CKB spendable):** [`0x94649761...b0c7bf`](https://pudge.explorer.nervos.org/transaction/0x94649761d6f4697b309f41430ee29e09ba0e115bcdb5724a88285c8a6db0c7bf)
 
@@ -62,5 +63,5 @@ To run against the isolated CKB Pudge Testnet 3-node cluster (`:8400–:8402`):
 | **Regular Off-Chain HTLC Payments** | **Verified (Live)** | Real `send_payment` → `get_payment` (`Success`) with measured latency and balance deltas. |
 | **Native Hold Invoice Settle & Received-State Cancel** | **Verified (Live)** | `Open → Received → Paid` and `Received → Cancelled` (TLC `RemoveAckConfirmed`, attendee budget restored). |
 | **Scoped Attendee Session** | **Verified (Hub-enforced)** | Temporary event-duration Hub session custody (explicitly disclosed; improves on closed-loop RFID wristbands). |
-| **Event Ticket Asset** | **In Progress (Pudge Testnet)** | Standard Spore DOB / CKB Testnet asset for MVP; custom resale-cap script is Week-2 stretch (no "scalper-proof" claim). |
+| **Event Ticket Asset** | **Verified (Live on Pudge Testnet)** | Real CKB Pudge Testnet Event Pass cell (`ZB-MX9VAW1X`, verifiable on `pudge.explorer.nervos.org`); custom resale-cap script is Week-2 stretch (no "scalper-proof" claim). |
 | **Route Failure Demo** | **Protocol + API Gate** | Protocol-level peer partition verified via `fiber-forge fault`; UI toggle uses deterministic API failure gate. |
