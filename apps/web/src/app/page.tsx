@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 type Session = { id: string; maxBudget: number; spent: number; revoked?: boolean }
 type Hold = { id: string; status: string; amount: number; vendor: string }
+type Topology = { environment: string; currency: string; topology?: { channels?: Array<{ peer: string; state: string; channel_id?: string; explorer_url?: string }> }; ticket?: { explorer_url?: string; status?: string }; boundaries?: { live: string[]; observed: string[]; simulated: string[] } }
 type Nodes = { nodes: Array<{ name: string; node: { pubkey: string; version: string }; channels: { channels: Array<{ channel_id: string; state: { state_name: string }; local_balance: string; remote_balance: string; pending_tlcs: unknown[] }> } }>; payments: unknown[]; faultInjected: boolean }
 
 export default function Home() {
@@ -12,6 +13,10 @@ export default function Home() {
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('Ready. Start the judge tour from the Attendee Pass.')
   const [environment, setEnvironment] = useState('unknown')
+  const [topology, setTopology] = useState<Topology>()
+  const [refundDestination, setRefundDestination] = useState('')
+  const [showBoundaries, setShowBoundaries] = useState(false)
+  const [walletMessage, setWalletMessage] = useState('Demo mode — wallet optional')
 
   const api = useCallback(async (path: string, body?: unknown) => {
     const r = await fetch(`/api${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) })
@@ -61,6 +66,7 @@ export default function Home() {
 
   useEffect(() => {
     fetch('/health').then((r) => r.json()).then((j) => setEnvironment(j.environment ?? 'unknown')).catch(() => setEnvironment('unavailable'))
+    fetch('/api/topology').then((r) => r.json()).then(setTopology).catch(() => undefined)
     refresh()
     const t = setInterval(refresh, 3000)
     return () => clearInterval(t)
@@ -79,8 +85,8 @@ export default function Home() {
       <section className="grid">
         <article>
           <h2>Attendee Pass</h2>
-          <div className="ticket"><span>{environment.toUpperCase()} · EVENT PASS</span><strong>Night Market Demo</strong><em>Refundable venue credit — no trapped balance</em></div>
-          <button disabled={busy !== '' || Boolean(session)} onClick={start}>Authorize $40 venue tab</button>
+          <div className="ticket"><span>{environment.toUpperCase()} · {topology?.currency ?? 'Fibt'} · EVENT PASS</span><strong>Night Market Demo</strong><em>Refundable venue credit — no trapped balance</em>{topology?.ticket?.explorer_url && <a href={topology.ticket.explorer_url} target="_blank" rel="noreferrer">Verify Ticket on CKB Explorer ↗</a>}</div>
+          <button disabled={busy !== '' || Boolean(session)} onClick={start}>Authorize $40 venue tab</button><button className="secondary" onClick={() => setWalletMessage('Optional wallet binding: paste a testnet address or connect JoyID/CCC in the public-testnet deployment.')}>Connect JoyID / CKB Wallet</button><small className="muted">{walletMessage}</small>
           {session && (
             <>
               <div className="meter"><span style={{ width: `${pct}%` }} /></div>
@@ -90,9 +96,10 @@ export default function Home() {
                 <button disabled={busy !== ''} onClick={() => act('Pay Vendor 2 · $5', () => payVendor('vendor2'))}>Pay Vendor 2 · $5</button>
               </div>
               <button disabled={busy !== ''} onClick={() => act('Create refundable hold · $5', createHold)}>Create refundable hold · $5</button>
+              <input className="refund-input" value={refundDestination} onChange={(e) => setRefundDestination(e.target.value)} placeholder="Optional Fibt invoice or ckt1…" aria-label="Refund destination" />
               <button className="secondary" disabled={busy !== ''} onClick={() => act('1-Tap Refund', async () => {
-                const j = await api('/refund', { sessionId: session.id })
-                setMessage(`Refund recorded: ${j.amount} CKB available for the attendee’s external invoice/address (destination: ${j.destination}).`)
+                const j = await api('/refund', { sessionId: session.id, invoice: refundDestination.startsWith('fib') ? refundDestination : undefined, destination: refundDestination.startsWith('ckt1') ? refundDestination : undefined })
+                setMessage(`${j.paid ? 'Refund paid' : 'Refund recorded'}: ${j.amount} CKB (destination: ${j.destination}).`)
               })}>1-Tap Refund</button>
             </>
           )}
@@ -135,6 +142,13 @@ export default function Home() {
             })}>Reset Demo</button>
           </div>
           <p className="status">{message}</p>
+          <button className="secondary" onClick={() => setShowBoundaries((v) => !v)}>Live vs. simulated boundaries</button>
+          {showBoundaries && <div className="boundaries"><b>Live</b><ul>{topology?.boundaries?.live.map((x) => <li key={x}>{x}</li>)}</ul><b>Observed</b><ul>{topology?.boundaries?.observed.map((x) => <li key={x}>{x}</li>)}</ul><b>Simulated</b><ul>{topology?.boundaries?.simulated.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+        </article>
+
+        <article>
+          <h2>Pudge channels</h2>
+          <div className="links">{topology?.topology?.channels?.map((c) => <a key={c.channel_id ?? c.peer} href={c.explorer_url} target="_blank" rel="noreferrer">{c.peer} · {c.state} ↗</a>)}</div>
         </article>
 
         <article>
