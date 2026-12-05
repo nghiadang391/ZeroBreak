@@ -1,0 +1,12 @@
+{
+  "status": "NOT_RUN",
+  "environment": "pudge-testnet",
+  "explorer_base": "https://pudge.explorer.nervos.org",
+  "reason": "TESTNET_PRIVATE_KEY is not set; no transaction was attempted.",
+  "tx_hash": null,
+  "explorer_url": null,
+  "claims": [
+    "No fabricated transaction hash",
+    "Standard Spore/CKB testnet ticket remains the MVP fallback until a real mint succeeds."
+  ]
+}

@@ -1,6 +1,8 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { FnnClient, ckbHash256, type FnnPayment } from '@zerobreak/fiber-rpc'
+import { FnnClient, ckbHash256, currencyForEnvironment, type FnnPayment } from '@zerobreak/fiber-rpc'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 
 export type Session = { id: string; maxBudget: number; spent: number; expiresAt: number; revoked: boolean }
 export type Hold = { id: string; paymentHash: string; preimage: string; amount: number; vendor: 'vendor1' | 'vendor2'; sessionId?: string; status: 'pending' | 'settled' | 'cancelled' }
@@ -18,6 +20,8 @@ export const clientConfig = {
 }
 export const clients = { hub: new FnnClient(clientConfig.hub), vendor1: new FnnClient(clientConfig.vendor1), vendor2: new FnnClient(clientConfig.vendor2) }
 const getVendor = (name: 'vendor1' | 'vendor2') => clients[name]
+const root = path.resolve(new URL('../../..', import.meta.url).pathname)
+async function readEvidence(name: string): Promise<Record<string, unknown> | null> { try { return JSON.parse(await readFile(path.join(root, 'docs/evidence', name), 'utf8')) } catch { return null } }
 
 export function createSession(maxBudget: number, ttlMs = 6 * 60 * 60 * 1000): Session {
   if (!Number.isFinite(maxBudget) || maxBudget <= 0) throw new Error('maxBudget must be positive')
@@ -38,7 +42,8 @@ function ensureSession(data: { sessionId?: string }, amount: number): Session { 
 
 export function buildApp(): FastifyInstance {
   const app = Fastify({ logger: false })
-  app.get('/health', async () => ({ service: 'zerobreak-hub-api', status: 'ok', environment: process.env.ENV ?? 'local-forge' }))
+  app.get('/health', async () => ({ service: 'zerobreak-hub-api', status: 'ok', environment: process.env.ENV ?? 'local-forge', currency: currencyForEnvironment() }))
+  app.get('/api/topology', async () => ({ environment: process.env.ENV ?? 'local-forge', currency: currencyForEnvironment(), topology: await readEvidence('pudge-testnet-topology.json'), ticket: await readEvidence('pudge-ticket.json'), boundaries: { live: ['FNN node RPC and channel states', 'Fiber invoice payments when configured'], observed: ['Pudge funding transactions from topology evidence'], simulated: ['One-click demo mode', 'address-only refund unless a real CKB transfer is configured'] } }))
   app.post<{ Body: { maxBudget?: number; ttlMs?: number } }>('/api/sessions', async (req, reply) => reply.code(201).send(createSession(Number(req.body.maxBudget ?? 40), Number(req.body.ttlMs ?? 6 * 60 * 60 * 1000))))
   app.post<{ Params: { id: string } }>('/api/sessions/:id/revoke', async (req) => { revokeSession(req.params.id); return { ok: true } })
 

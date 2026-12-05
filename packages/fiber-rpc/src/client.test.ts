@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { FnnClient, ckbHash256, ckbToShannonsHex, shannonsToCkb } from './client.js'
+import { FnnClient, ckbHash256, ckbToShannonsHex, shannonsToCkb, currencyForEnvironment } from './client.js'
 
 describe('FnnClient', () => {
   it('uses verified FNN RPC array params and hex formats', async () => {
@@ -17,4 +17,5 @@ describe('FnnClient', () => {
     globalThis.fetch = original
   })
   it('converts CKB to shannons and back', () => { expect(ckbToShannonsHex(5)).toBe('0x1dcd6500'); expect(shannonsToCkb('0x1dcd6500')).toBe(5); expect(() => ckbToShannonsHex(-1)).toThrow() })
+  it('selects currency by environment', () => { expect(currencyForEnvironment('local-forge')).toBe('Fibd'); expect(currencyForEnvironment('pudge-testnet')).toBe('Fibt') })
 })

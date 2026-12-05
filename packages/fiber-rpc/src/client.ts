@@ -114,9 +114,14 @@ export class FnnRpcError extends Error {
   }
 }
 
+export type FiberCurrency = 'Fibd' | 'Fibt' | 'Fibb'
+export function currencyForEnvironment(environment = process.env.ENV): FiberCurrency {
+  return environment === 'pudge-testnet' ? 'Fibt' : 'Fibd'
+}
+
 export interface NewInvoiceParams {
   amountCkb?: number
-  currency?: 'Fibd' | 'Fibt' | 'Fibb'
+  currency?: FiberCurrency
   description?: string
   expirySeconds?: number
   /** Hold invoice: lock funds until the preimage is revealed (payment_hash set, preimage absent). */
@@ -148,7 +153,7 @@ export class FnnClient {
   nodeInfo(): Promise<FnnNodeInfo> { return this.call('node_info') }
   listChannels(): Promise<{ channels: FnnChannel[] }> { return this.call('list_channels', {}) }
   newInvoice(params: NewInvoiceParams = {}): Promise<FnnNewInvoiceResult> {
-    const { amountCkb = 0, currency = 'Fibd', description, expirySeconds = 3600, paymentHash, preimage } = params
+    const { amountCkb = 0, currency = currencyForEnvironment(), description, expirySeconds = 3600, paymentHash, preimage } = params
     const body: Record<string, unknown> = {
       amount: ckbToShannonsHex(amountCkb),
       currency,
