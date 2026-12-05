@@ -1,12 +1,27 @@
 {
-  "status": "NEEDS_FAUCET_FUNDING",
+  "status": "MINTED_ON_PUDGE_TESTNET",
   "environment": "pudge-testnet",
   "explorer_base": "https://pudge.explorer.nervos.org",
   "organizer_address": "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdaqwpwmjd7tl5l30l6mvhqeynnx9c62hsjp9wnk",
-  "balance_ckb": 0,
-  "required_ckb": 300,
-  "faucet_url": "https://faucet.nervos.org/",
-  "tx_hash": null,
-  "explorer_url": null,
-  "note": "Fund organizer_address with free Pudge Testnet CKB at https://faucet.nervos.org/ and rerun: npx tsx scripts/testnet/mint-event-ticket.ts"
+  "tx_hash": "0x2ca78186f6ca51c6b3b551cd69196af44843d183e8236fd1917a108cb825c5a9",
+  "out_point": {
+    "tx_hash": "0x2ca78186f6ca51c6b3b551cd69196af44843d183e8236fd1917a108cb825c5a9",
+    "index": "0x0"
+  },
+  "explorer_url": "https://pudge.explorer.nervos.org/transaction/0x2ca78186f6ca51c6b3b551cd69196af44843d183e8236fd1917a108cb825c5a9",
+  "pass_metadata": {
+    "protocol": "zerobreak/event-pass/v1",
+    "event": "ZeroBreak Night Market Demo",
+    "network": "ckb-pudge-testnet",
+    "passId": "ZB-MX9VAW1X",
+    "venueHubPubkey": "0316047fb0405b9be26f1081f13a51386b20821860493a2bb4655155a84101cba9",
+    "policy": "refundable-fiber-venue-tab",
+    "resaleEnforcement": "standard-ckb-cell-mvp (custom resale-cap script is Week-2 stretch)",
+    "issuedAt": "2026-12-05T03:43:18.981Z"
+  },
+  "minted_at": "2026-12-05T03:43:19.786Z",
+  "claims": [
+    "Real CKB Pudge Testnet transaction verified on pudge.explorer.nervos.org",
+    "Standard CKB Event Pass cell (MVP); custom resale-cap type script remains a Week-2 stretch goal."
+  ]
 }
