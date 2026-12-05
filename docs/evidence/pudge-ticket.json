@@ -1,12 +1,12 @@
 {
-  "status": "NOT_RUN",
+  "status": "NEEDS_FAUCET_FUNDING",
   "environment": "pudge-testnet",
   "explorer_base": "https://pudge.explorer.nervos.org",
-  "reason": "TESTNET_PRIVATE_KEY is not set; no transaction was attempted.",
+  "organizer_address": "ckt1qzda0cr08m85hc8jlnfp3zer7xulejywt49kt2rr0vthywaa50xwsqdaqwpwmjd7tl5l30l6mvhqeynnx9c62hsjp9wnk",
+  "balance_ckb": 0,
+  "required_ckb": 300,
+  "faucet_url": "https://faucet.nervos.org/",
   "tx_hash": null,
   "explorer_url": null,
-  "claims": [
-    "No fabricated transaction hash",
-    "Standard Spore/CKB testnet ticket remains the MVP fallback until a real mint succeeds."
-  ]
+  "note": "Fund organizer_address with free Pudge Testnet CKB at https://faucet.nervos.org/ and rerun: npx tsx scripts/testnet/mint-event-ticket.ts"
 }
