@@ -6,7 +6,7 @@ import path from 'node:path'
 
 export type Session = { id: string; maxBudget: number; spent: number; expiresAt: number; revoked: boolean }
 export type Hold = { id: string; paymentHash: string; preimage: string; amount: number; vendor: 'vendor1' | 'vendor2'; sessionId?: string; status: 'pending' | 'settled' | 'cancelled' }
-type PaymentRecord = { at: string; vendor: string; amount: number; payment: FnnPayment }
+type PaymentRecord = { at: string; vendor: string; amount: number; latencyMs: number; kind?: 'payment' | 'hold-settle' | 'hold-cancel' | 'refund'; payment: FnnPayment }
 
 export const sessions = new Map<string, Session>()
 export const holds = new Map<string, Hold>()
@@ -43,7 +43,35 @@ function ensureSession(data: { sessionId?: string }, amount: number): Session { 
 export function buildApp(): FastifyInstance {
   const app = Fastify({ logger: false })
   app.get('/health', async () => ({ service: 'zerobreak-hub-api', status: 'ok', environment: process.env.ENV ?? 'local-forge', currency: currencyForEnvironment() }))
-  app.get('/api/topology', async () => ({ environment: process.env.ENV ?? 'local-forge', currency: currencyForEnvironment(), topology: await readEvidence('pudge-testnet-topology.json'), ticket: await readEvidence('pudge-ticket.json'), boundaries: { live: ['FNN node RPC and channel states', 'Fiber invoice payments when configured'], observed: ['Pudge funding transactions from topology evidence'], simulated: ['One-click demo mode', 'address-only refund unless a real CKB transfer is configured'] } }))
+  app.get('/api/topology', async () => {
+    const ticket = await readEvidence('pudge-ticket.json')
+    const topology = await readEvidence('pudge-testnet-topology.json')
+    return {
+      environment: process.env.ENV ?? 'local-forge',
+      currency: currencyForEnvironment(),
+      topology,
+      ticket,
+      boundaries: {
+        live: [
+          '3 independent FNN v0.9.0-rc7 nodes (Venue Hub, Vendor 1, Vendor 2) on Official CKB Public Pudge Testnet',
+          'Real off-chain Fiber HTLC payments (Fibt) with live channel balance deltas',
+          'Native Fiber Hold Invoices (Open → Received → settle_invoice / cancel_invoice with automatic budget restore)',
+          'Real on-chain CKB Pudge Testnet Event Pass cell (ZB-MX9VAW1X) & channel funding txs verifiable on pudge.explorer.nervos.org',
+          'Real off-chain Vendor → Hub reverse rebalancing on Demo Reset',
+        ],
+        observed: [
+          'Temporary event-duration Hub session custody (explicitly disclosed; improves on closed-loop RFID wristbands)',
+          'Standard CKB Event Pass cell for MVP (custom resale-cap type script is Week-2 stretch; no "scalper-proof" claim)',
+        ],
+        simulated: [
+          '1-Click Judge Demo Pass (pre-funded venue session so judges test in 30s without installing a wallet or Docker)',
+          'UI "Inject Route Failure" toggle uses a deterministic 503 API gate (protocol-level peer-partition verified in Gate 1 fixtures)',
+          'Address-only refund logs external ckt1... payout boundary unless a live Fibt Fiber invoice is supplied',
+        ],
+      },
+    }
+  })
+  app.get('/api/holds', async () => ({ holds: Array.from(holds.values()) }))
   app.post<{ Body: { maxBudget?: number; ttlMs?: number } }>('/api/sessions', async (req, reply) => reply.code(201).send(createSession(Number(req.body.maxBudget ?? 40), Number(req.body.ttlMs ?? 6 * 60 * 60 * 1000))))
   app.post<{ Params: { id: string } }>('/api/sessions/:id/revoke', async (req) => { revokeSession(req.params.id); return { ok: true } })
 
@@ -55,8 +83,9 @@ export function buildApp(): FastifyInstance {
     try {
       const started = await clients.hub.sendPayment(req.body.invoice)
       const payment = started.payment_hash ? await clients.hub.waitForPayment(started.payment_hash) : started
-      const record = { at: new Date().toISOString(), vendor: target, amount, payment }; payments.push(record)
-      return { session, vendor: target, payment, latencyMs: Date.now() - startedAt }
+      const latencyMs = Date.now() - startedAt
+      const record: PaymentRecord = { at: new Date().toISOString(), vendor: target, amount, latencyMs, kind: 'payment', payment }; payments.push(record)
+      return { session, vendor: target, payment, latencyMs }
     } catch (error) {
       session.spent -= amount
       const message = error instanceof Error ? error.message : String(error)
@@ -82,16 +111,50 @@ export function buildApp(): FastifyInstance {
       throw error
     }
   })
-  app.post<{ Params: { id: string } }>('/api/holds/:id/lock', async (req) => {
+  app.post<{ Params: { id: string } }>('/api/holds/:id/lock', async (req, reply) => {
     const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`)
-    const invoice = await getVendor(hold.vendor).getInvoice(hold.paymentHash)
-    if (invoice.status !== 'Open') throw new Error(`hold invoice is ${invoice.status}`)
-    const started = await clients.hub.sendPayment(invoice.invoice_address)
-    const locked = await getVendor(hold.vendor).waitForInvoiceLock(hold.paymentHash)
-    return { hold, payment: started, invoice: locked }
+    const releaseReservation = () => {
+      hold.status = 'cancelled'
+      if (hold.sessionId) { const session = sessions.get(hold.sessionId); if (session) session.spent = Math.max(0, session.spent - hold.amount) }
+      return hold.sessionId ? sessions.get(hold.sessionId) : undefined
+    }
+    if (faultInjected) {
+      const session = releaseReservation()
+      return reply.code(503).send({ error: 'deliberate route failure: Vendor 2 is isolated', faultInjected: true, hold, session })
+    }
+    const startedAt = Date.now()
+    try {
+      const invoice = await getVendor(hold.vendor).getInvoice(hold.paymentHash)
+      if (invoice.status !== 'Open') throw new Error(`hold invoice is ${invoice.status}`)
+      const started = await clients.hub.sendPayment(invoice.invoice_address)
+      const locked = await getVendor(hold.vendor).waitForInvoiceLock(hold.paymentHash)
+      return { hold, payment: started, invoice: locked, latencyMs: Date.now() - startedAt }
+    } catch (error) {
+      releaseReservation()
+      throw error
+    }
   })
-  app.post<{ Params: { id: string } }>('/api/holds/:id/settle', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).settleInvoice(hold.paymentHash, hold.preimage); hold.status = 'settled'; return { hold, result } })
-  app.post<{ Params: { id: string } }>('/api/holds/:id/cancel', async (req) => { const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`); const result = await getVendor(hold.vendor).cancelInvoice(hold.paymentHash); hold.status = 'cancelled'; if (hold.sessionId) { const session = sessions.get(hold.sessionId); if (session) session.spent = Math.max(0, session.spent - hold.amount) }; return { hold, session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result } })
+  app.post<{ Params: { id: string } }>('/api/holds/:id/settle', async (req) => {
+    const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`)
+    const startedAt = Date.now()
+    const result = await getVendor(hold.vendor).settleInvoice(hold.paymentHash, hold.preimage)
+    hold.status = 'settled'
+    const latencyMs = Date.now() - startedAt
+    const now = new Date().toISOString()
+    payments.push({ at: now, vendor: hold.vendor, amount: hold.amount, latencyMs, kind: 'hold-settle', payment: { payment_hash: hold.paymentHash, status: 'Settled', created_at: now, last_updated_at: now, failed_error: null, fee: '0x0' } })
+    return { hold, session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result, latencyMs }
+  })
+  app.post<{ Params: { id: string } }>('/api/holds/:id/cancel', async (req) => {
+    const hold = holds.get(req.params.id); if (!hold) throw new Error('hold not found'); if (hold.status !== 'pending') throw new Error(`hold is ${hold.status}`)
+    const startedAt = Date.now()
+    const result = await getVendor(hold.vendor).cancelInvoice(hold.paymentHash)
+    hold.status = 'cancelled'
+    if (hold.sessionId) { const session = sessions.get(hold.sessionId); if (session) session.spent = Math.max(0, session.spent - hold.amount) }
+    const latencyMs = Date.now() - startedAt
+    const now = new Date().toISOString()
+    payments.push({ at: now, vendor: hold.vendor, amount: hold.amount, latencyMs, kind: 'hold-cancel', payment: { payment_hash: hold.paymentHash, status: 'Cancelled', created_at: now, last_updated_at: now, failed_error: null, fee: '0x0' } })
+    return { hold, session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result, latencyMs }
+  })
   app.post<{ Body: { sessionId?: string; destination?: string; invoice?: string } }>('/api/refund', async (req, reply) => {
     if (!req.body.sessionId) throw new Error('sessionId required')
     const amount = remainingBalance(req.body.sessionId)

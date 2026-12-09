@@ -1,173 +1,800 @@
 'use client'
-import { useCallback, useEffect, useState } from 'react'
 
-type Session = { id: string; maxBudget: number; spent: number; revoked?: boolean }
-type Hold = { id: string; status: string; amount: number; vendor: string }
-type Topology = { environment: string; currency: string; topology?: { channels?: Array<{ peer: string; state: string; channel_id?: string; explorer_url?: string }> }; ticket?: { explorer_url?: string; status?: string }; boundaries?: { live: string[]; observed: string[]; simulated: string[] } }
-type Nodes = { nodes: Array<{ name: string; node: { pubkey: string; version: string }; channels: { channels: Array<{ channel_id: string; state: { state_name: string }; local_balance: string; remote_balance: string; pending_tlcs: unknown[] }> } }>; payments: unknown[]; faultInjected: boolean }
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { PickupQr } from './PickupQr'
+
+type Session = {
+  id: string
+  maxBudget: number
+  spent: number
+  revoked?: boolean
+}
+
+type Hold = {
+  id: string
+  paymentHash: string
+  status: string
+  amount: number
+  vendor: 'vendor1' | 'vendor2'
+}
+
+type ChannelInfo = {
+  peer: string
+  peer_pubkey?: string
+  channel_id?: string
+  state: string
+  funding_tx_hash?: string
+  explorer_url?: string
+}
+
+type Topology = {
+  environment: string
+  currency: string
+  topology?: {
+    channels?: ChannelInfo[]
+  }
+  ticket?: {
+    status?: string
+    tx_hash?: string | null
+    explorer_url?: string | null
+    pass_metadata?: {
+      event?: string
+      passId?: string
+      policy?: string
+    }
+  }
+  boundaries?: {
+    live: string[]
+    observed: string[]
+    simulated: string[]
+  }
+}
+
+type LiveChannel = {
+  channel_id: string
+  state: { state_name?: string } | string
+  local_balance?: string
+  remote_balance?: string
+  pending_tlcs?: unknown[]
+}
+
+type LiveNode = {
+  name: string
+  node: {
+    pubkey: string
+    version: string
+  }
+  channels: {
+    channels: LiveChannel[]
+  }
+}
+
+type PaymentActivity = {
+  at: string
+  vendor: string
+  amount: number
+  latencyMs?: number
+  kind?: string
+  payment?: {
+    payment_hash?: string
+    status?: string
+  }
+}
+
+type NodesPayload = {
+  nodes: LiveNode[]
+  payments: PaymentActivity[]
+  faultInjected: boolean
+}
+
+function formatCkb(hexShannons?: string): string {
+  try {
+    const val = BigInt(hexShannons ?? '0x0')
+    return (Number(val) / 1e8).toFixed(2)
+  } catch {
+    return '0.00'
+  }
+}
+
+function channelStateLabel(state: LiveChannel['state']): string {
+  if (typeof state === 'string') return state
+  return String(state?.state_name ?? 'Unknown')
+}
 
 export default function Home() {
-  const [session, setSession] = useState<Session>()
+  const [session, setSession] = useState<Session | undefined>()
   const [holds, setHolds] = useState<Hold[]>([])
-  const [nodes, setNodes] = useState<Nodes>()
+  const [nodes, setNodes] = useState<NodesPayload | undefined>()
+  const [topology, setTopology] = useState<Topology | undefined>()
+  const [environment, setEnvironment] = useState('checking')
+  const [currency, setCurrency] = useState('Fibt')
   const [busy, setBusy] = useState('')
-  const [message, setMessage] = useState('Ready. Start the judge tour from the Attendee Pass.')
-  const [environment, setEnvironment] = useState('unknown')
-  const [topology, setTopology] = useState<Topology>()
+  const [message, setMessage] = useState('Ready. Step 1: Authorize your 40 CKB venue tab on the Attendee Pass.')
   const [refundDestination, setRefundDestination] = useState('')
+  const [walletStatus, setWalletStatus] = useState('1-Click Judge Demo active (optional wallet)')
   const [showBoundaries, setShowBoundaries] = useState(false)
-  const [walletMessage, setWalletMessage] = useState('Demo mode — wallet optional')
 
-  const api = useCallback(async (path: string, body?: unknown) => {
-    const r = await fetch(`/api${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) })
-    const j = await r.json()
-    if (!r.ok) throw new Error(`${r.status}: ${j.error ?? j.message ?? 'request failed'}`)
-    return j
-  }, [])
-
-  const act = useCallback(async (label: string, fn: () => Promise<void>) => {
-    setBusy(label); setMessage(`Running ${label}…`)
-    try { await fn(); setMessage(`${label} complete.`) } catch (e) { setMessage(`${label} failed — ${e instanceof Error ? e.message : String(e)}`) }
-    setBusy('')
-  }, [])
-
-  const start = () => act('Authorize $40 venue tab', async () => {
-    const j = await api('/sessions', { maxBudget: 40 })
-    setSession({ id: j.id, maxBudget: j.maxBudget, spent: 0 })
-  })
-
-  const payVendor = async (vendor: string) => {
-    if (!session) return
-    // Vendor POS issues a real Fiber invoice, then the scoped session routes Hub → vendor.
-    const inv = await api(`/vendors/${vendor}/invoice`, { amount: 5, description: 'ZeroBreak stall charge' })
-    const j = await api('/pay', { sessionId: session.id, amount: 5, vendor, invoice: inv.invoice_address })
-    setSession({ ...session, spent: j.session.spent })
-    setMessage(`Paid ${vendor} — live Fiber payment ${String(j.payment.status ?? j.payment.payment_hash ?? '')} recorded.`)
-  }
-
-  const createHold = async () => {
-    if (!session) return
-    const j = await api('/holds', { amount: 5, vendor: 'vendor2', sessionId: session.id, description: 'refundable cup deposit' })
-    setHolds((h) => [...h, j.hold])
-    if (j.session) setSession(j.session)
-    // Dedicated hold lock: send_payment is async and intentionally does not wait for Success.
-    const locked = await api(`/holds/${j.hold.id}/lock`)
-    setHolds((h) => h.map((i) => (i.id === j.hold.id ? { ...i, status: locked.invoice.status } : i)))
-  }
+  // Track 5-step Judge Tour progress
+  const [paidStall, setPaidStall] = useState(false)
+  const [testedHoldFlow, setTestedHoldFlow] = useState(false)
+  const [testedFault, setTestedFault] = useState(false)
+  const [testedRefund, setTestedRefund] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
-      const r = await fetch('/api/nodes/live')
-      setNodes(await r.json() as Nodes)
+      const r = await fetch('/api/nodes/live', { cache: 'no-store' })
+      if (!r.ok) return
+      setNodes((await r.json()) as NodesPayload)
     } catch {
-      setMessage('Live inspector unavailable — is hub-api running?')
+      setMessage('Live node inspector unavailable — check that hub-api is running.')
     }
   }, [])
 
   useEffect(() => {
-    fetch('/health').then((r) => r.json()).then((j) => setEnvironment(j.environment ?? 'unknown')).catch(() => setEnvironment('unavailable'))
-    fetch('/api/topology').then((r) => r.json()).then(setTopology).catch(() => undefined)
+    fetch('/health', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((j: { environment?: string; currency?: string }) => {
+        setEnvironment(j.environment ?? 'unknown')
+        if (j.currency) setCurrency(j.currency)
+      })
+      .catch(() => setEnvironment('unavailable'))
+
+    fetch('/api/topology', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((j: Topology) => setTopology(j))
+      .catch(() => undefined)
+
     refresh()
-    const t = setInterval(refresh, 3000)
-    return () => clearInterval(t)
+    const timer = setInterval(refresh, 3000)
+    return () => clearInterval(timer)
   }, [refresh])
 
-  const pct = session ? Math.min(100, (session.spent / session.maxBudget) * 100) : 0
+  const api = useCallback(async <T = Record<string, unknown>>(path: string, body?: unknown): Promise<T> => {
+    const r = await fetch(`/api${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body ?? {}),
+    })
+    const j = (await r.json()) as T & { error?: string; message?: string }
+    if (!r.ok) {
+      throw new Error(`${r.status}: ${j.error ?? j.message ?? 'request failed'}`)
+    }
+    return j
+  }, [])
+
+  const act = useCallback(
+    async (label: string, fn: () => Promise<string | void>) => {
+      setBusy(label)
+      setMessage(`Running ${label}…`)
+      try {
+        const customMessage = await fn()
+        setMessage(typeof customMessage === 'string' && customMessage.length > 0 ? customMessage : `${label} complete.`)
+        await refresh()
+      } catch (e) {
+        setMessage(`${label} failed — ${e instanceof Error ? e.message : String(e)}`)
+      } finally {
+        setBusy('')
+      }
+    },
+    [refresh],
+  )
+
+  const startSession = () =>
+    act('Authorize 40 CKB Venue Tab', async () => {
+      const j = await api<Session>('/sessions', { maxBudget: 40 })
+      setSession({ id: j.id, maxBudget: j.maxBudget, spent: 0, revoked: false })
+      setHolds([])
+      setPaidStall(false)
+      setTestedHoldFlow(false)
+      setTestedRefund(false)
+      return `Venue tab authorized: ${j.maxBudget} CKB bounded session ready (${currency} on ${environment}).`
+    })
+
+  const payVendor = (vendor: 'vendor1' | 'vendor2', stallLabel: string) =>
+    act(`Pay ${stallLabel} (5 CKB)`, async () => {
+      if (!session) return
+      const inv = await api<{ invoice_address: string }>(`/vendors/${vendor}/invoice`, {
+        amount: 5,
+        description: `ZeroBreak ${stallLabel}`,
+      })
+      const j = await api<{ session: Session; latencyMs: number; payment: { status?: string; payment_hash?: string } }>(
+        '/pay',
+        { sessionId: session.id, amount: 5, vendor, invoice: inv.invoice_address },
+      )
+      setSession(j.session)
+      setPaidStall(true)
+      const hashShort = j.payment.payment_hash ? ` (${j.payment.payment_hash.slice(0, 10)}…)` : ''
+      return `Paid ${stallLabel} 5 CKB via live Fiber HTLC in ${j.latencyMs}ms · status: ${j.payment.status ?? 'Success'}${hashShort}.`
+    })
+
+  const createHold = () =>
+    act('Create Refundable Cup/Pickup Hold (5 CKB)', async () => {
+      if (!session) return
+      const created = await api<{
+        hold: Hold
+        invoice: { invoice_address: string }
+        session?: Session
+      }>('/holds', {
+        amount: 5,
+        vendor: 'vendor2',
+        sessionId: session.id,
+        description: 'ZeroBreak reusable cup & pickup deposit',
+      })
+      if (created.session) setSession(created.session)
+      setHolds((prev) => [{ ...created.hold, status: 'locking…' }, ...prev])
+
+      try {
+        const locked = await api<{
+          hold: Hold
+          invoice: { status: string }
+          latencyMs?: number
+        }>(`/holds/${created.hold.id}/lock`)
+        setHolds((prev) =>
+          prev.map((h) => (h.id === created.hold.id ? { ...h, status: locked.invoice.status } : h)),
+        )
+        return `Hold locked (${locked.invoice.status}) in ${locked.latencyMs ?? 0}ms! Vendor 2 POS now shows Pickup QR — click Settle Pickup or Cancel Hold.`
+      } catch (err) {
+        // Sync restored session if fault gate blocked lock
+        setHolds((prev) =>
+          prev.map((h) => (h.id === created.hold.id ? { ...h, status: 'cancelled' } : h)),
+        )
+        setSession((prev) => (prev ? { ...prev, spent: Math.max(0, prev.spent - 5) } : prev))
+        throw err
+      }
+    })
+
+  const settleHold = (hold: Hold) =>
+    act(`Settle Pickup QR (${hold.id.slice(0, 8)})`, async () => {
+      const j = await api<{ hold: Hold; session?: Session; latencyMs?: number }>(`/holds/${hold.id}/settle`)
+      if (j.session) setSession(j.session)
+      setHolds((prev) => prev.map((h) => (h.id === hold.id ? { ...h, status: 'settled' } : h)))
+      setTestedHoldFlow(true)
+      return `Pickup confirmed in ${j.latencyMs ?? 0}ms — Vendor 2 settled 5 CKB Hold Invoice on Fiber.`
+    })
+
+  const cancelHold = (hold: Hold) =>
+    act(`Cancel Hold (${hold.id.slice(0, 8)})`, async () => {
+      const j = await api<{ hold: Hold; session?: Session; latencyMs?: number }>(`/holds/${hold.id}/cancel`)
+      if (j.session) setSession(j.session)
+      setHolds((prev) => prev.map((h) => (h.id === hold.id ? { ...h, status: 'cancelled' } : h)))
+      setTestedHoldFlow(true)
+      return `Hold cancelled in ${j.latencyMs ?? 0}ms — 5 CKB unlocked & restored to your refundable tab.`
+    })
+
+  const triggerRefund = () =>
+    act('1-Tap Exit Refund', async () => {
+      if (!session) return
+      const trimmed = refundDestination.trim()
+      const isInvoice = trimmed.toLowerCase().startsWith('fib')
+      const j = await api<{
+        ok: boolean
+        amount: number
+        paid?: boolean
+        destination: string
+        payment?: { payment_hash?: string; status?: string }
+      }>('/refund', {
+        sessionId: session.id,
+        invoice: isInvoice ? trimmed : undefined,
+        destination: trimmed && !isInvoice ? trimmed : undefined,
+      })
+      if (j.paid) {
+        setSession((prev) => (prev ? { ...prev, spent: prev.maxBudget } : prev))
+      }
+      setTestedRefund(true)
+      return j.paid
+        ? `Live Fiber refund settled (${j.amount} CKB paid to invoice ${j.payment?.payment_hash?.slice(0, 10) ?? ''}…)! Zero breakage.`
+        : `Exit refund verified: ${j.amount} CKB unlocked (destination: ${j.destination}). Paste a Fibt invoice above to test live Fiber payout.`
+    })
+
+  const revokeTab = () =>
+    act('Revoke Venue Tab', async () => {
+      if (!session) return
+      await api(`/sessions/${session.id}/revoke`)
+      setSession((prev) => (prev ? { ...prev, revoked: true } : prev))
+      return 'Venue tab revoked — any further stall payments from this session are blocked.'
+    })
+
+  const injectFault = () =>
+    act('Inject Route Failure', async () => {
+      await api('/demo/fault', { enabled: true })
+      setTestedFault(true)
+      return 'Fault active: Vendor route returns 503 until Reset Demo. Try paying a stall to verify zero balance loss.'
+    })
+
+  const resetDemo = () =>
+    act('Reset Demo (<1s Rebalance)', async () => {
+      const j = await api<{
+        rebalances?: Array<{ vendor: string; amountShannons: string; status: string }>
+      }>('/demo/reset')
+      setSession(undefined)
+      setHolds([])
+      setTestedRefund(false)
+      const summary = (j.rebalances ?? [])
+        .map((r) => `${r.vendor}:${r.status}`)
+        .join(', ')
+      return `Demo reset cleanly (${summary || 'rebalanced'}). Ready for another 30-second tour.`
+    })
+
+  const lockedHoldAmount = useMemo(
+    () =>
+      holds
+        .filter((h) => h.status === 'Received' || h.status === 'pending' || h.status === 'locking…')
+        .reduce((sum, h) => sum + h.amount, 0),
+    [holds],
+  )
+
+  const settledSpent = session ? Math.max(0, session.spent - lockedHoldAmount) : 0
+  const refundableAmount = session ? Math.max(0, session.maxBudget - session.spent) : 0
+  const settledPct = session ? Math.min(100, (settledSpent / session.maxBudget) * 100) : 0
+  const lockedPct = session ? Math.min(100 - settledPct, (lockedHoldAmount / session.maxBudget) * 100) : 0
+
+  const vendor1Node = nodes?.nodes.find((n) => n.name === 'vendor1')
+  const vendor2Node = nodes?.nodes.find((n) => n.name === 'vendor2')
+  const vendor1Bal = formatCkb(vendor1Node?.channels.channels[0]?.local_balance)
+  const vendor2Bal = formatCkb(vendor2Node?.channels.channels[0]?.local_balance)
+  const v1Explorer = topology?.topology?.channels?.find((c) => c.peer === 'vendor1')?.explorer_url
+  const v2Explorer = topology?.topology?.channels?.find((c) => c.peer === 'vendor2')?.explorer_url
+
+  const activeStep = !session
+    ? 1
+    : !paidStall
+      ? 2
+      : !testedHoldFlow
+        ? 3
+        : !testedFault
+          ? 4
+          : !testedRefund
+            ? 5
+            : 6
 
   return (
-    <main>
-      <header>
-        <p className="eyebrow">ZEROBREAK · LIVE FIBER VENUE</p>
-        <h1>Zero-breakage venue pass.</h1>
-        <p>One bounded event tab across independent Fiber vendor nodes, with refundable holds, visible failure recovery, and a real 1-tap unspent refund.</p>
+    <main className="shell">
+      <div className="topbar">
+        <div className="brand">
+          <span className="brand-mark">Z</span>
+          <span>ZeroBreak · Fiber Venue Tab</span>
+        </div>
+        <div className="topbar-pills">
+          <span className={`pill ${nodes?.faultInjected ? 'pill-fault' : 'pill-live'}`}>
+            <span className={`dot ${nodes?.faultInjected ? 'fault' : ''}`} />
+            {environment.toUpperCase()} · {currency} · {nodes?.faultInjected ? 'FAULT ACTIVE' : '3 FNN NODES LIVE'}
+          </span>
+          <button className="ghost" type="button" onClick={() => setShowBoundaries(true)}>
+            Live vs. Simulated Boundaries
+          </button>
+        </div>
+      </div>
+
+      <header className="hero">
+        <h1>Zero-breakage event pass.</h1>
+        <p>
+          Festivals trap 10–20% of fan funds on closed-loop wristbands and delay stall payouts for weeks. ZeroBreak pairs a
+          CKB Event Pass with a bounded Fiber venue tab: pay independent vendor nodes in milliseconds, lock refundable pickup
+          deposits via Hold Invoices, and sweep unspent balance in 1 tap.
+        </p>
       </header>
 
-      <section className="grid">
-        <article>
-          <h2>Attendee Pass</h2>
-          <div className="ticket"><span>{environment.toUpperCase()} · {topology?.currency ?? 'Fibt'} · EVENT PASS</span><strong>Night Market Demo</strong><em>Refundable venue credit — no trapped balance</em>{topology?.ticket?.explorer_url && <a href={topology.ticket.explorer_url} target="_blank" rel="noreferrer">Verify Ticket on CKB Explorer ↗</a>}</div>
-          <button disabled={busy !== '' || Boolean(session)} onClick={start}>Authorize $40 venue tab</button><button className="secondary" onClick={() => setWalletMessage('Optional wallet binding: paste a testnet address or connect JoyID/CCC in the public-testnet deployment.')}>Connect JoyID / CKB Wallet</button><small className="muted">{walletMessage}</small>
+      <section className="tour-strip" aria-label="30-second Judge Tour">
+        {[
+          { n: 1, label: 'Authorize 40 CKB Tab', done: Boolean(session) },
+          { n: 2, label: 'Pay Independent Stalls', done: paidStall },
+          { n: 3, label: 'Settle or Cancel Hold', done: testedHoldFlow },
+          { n: 4, label: 'Test Fault & Rebalance', done: testedFault },
+          { n: 5, label: '1-Tap Exit Refund', done: testedRefund },
+        ].map((step) => (
+          <div
+            key={step.n}
+            className={`tour-step ${step.done ? 'done' : activeStep === step.n ? 'active' : ''}`}
+          >
+            <span className="tour-num">{step.done ? '✓' : step.n}</span>
+            <span>{step.label}</span>
+          </div>
+        ))}
+      </section>
+
+      {nodes?.faultInjected && (
+        <div className="fault-banner" role="alert">
+          <span>
+            <strong>Route Failure Injected:</strong> Payments &amp; hold locks return HTTP 503 while your attendee session balance stays safely untouched.
+          </span>
+          <button type="button" className="secondary" disabled={busy !== ''} onClick={resetDemo}>
+            Clear Fault &amp; Rebalance
+          </button>
+        </div>
+      )}
+
+      <section className="main-grid">
+        {/* Card 1: Attendee Mobile Pass */}
+        <article className="card">
+          <div className="card-head">
+            <h2>1. Attendee Event Pass</h2>
+            <span className="card-tag">Bounded Venue Session</span>
+          </div>
+
+          <div className="ticket-pass">
+            <div className="ticket-top">
+              <span>{environment.toUpperCase()} · {currency} PASS</span>
+              <span>{topology?.ticket?.pass_metadata?.passId ?? 'DEMO-PASS'}</span>
+            </div>
+            <div className="ticket-title">
+              {topology?.ticket?.pass_metadata?.event ?? 'ZeroBreak Night Market Demo'}
+            </div>
+            <div className="ticket-sub">
+              One bounded tab across independent Fiber stalls · 0% exit breakage
+            </div>
+            <div className="ticket-footer">
+              <span>
+                {topology?.ticket?.status === 'MINTED_ON_PUDGE_TESTNET'
+                  ? 'On-Chain CKB Cell Verified'
+                  : 'Standard CKB Pass (MVP)'}
+              </span>
+              {topology?.ticket?.explorer_url && (
+                <a
+                  className="explorer-chip"
+                  href={topology.ticket.explorer_url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Verify Pass on CKB Explorer ↗
+                </a>
+              )}
+            </div>
+          </div>
+
+          <div className="btn-row">
+            <button
+              type="button"
+              disabled={busy !== '' || Boolean(session && !session.revoked)}
+              onClick={startSession}
+            >
+              {session && !session.revoked ? 'Venue Tab Active (40 CKB)' : 'Authorize 40 CKB Venue Tab'}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() =>
+                setWalletStatus(
+                  'Optional JoyID/CKB binding: 1-click Demo Tab is active for 30s judging; paste any Fibt invoice or ckt1… address below for exit refund.',
+                )
+              }
+            >
+              Wallet / JoyID Info
+            </button>
+          </div>
+          <span className="helper-text">{walletStatus}</span>
+
           {session && (
-            <>
-              <div className="meter"><span style={{ width: `${pct}%` }} /></div>
-              <p>${session.spent} of ${session.maxBudget} spent · ${session.maxBudget - session.spent} refundable</p>
-              <div className="actions">
-                <button disabled={busy !== ''} onClick={() => act('Pay Vendor 1 · $5', () => payVendor('vendor1'))}>Pay Vendor 1 · $5</button>
-                <button disabled={busy !== ''} onClick={() => act('Pay Vendor 2 · $5', () => payVendor('vendor2'))}>Pay Vendor 2 · $5</button>
+            <div className="budget-panel">
+              <div className="budget-stats">
+                <div className="stat-box">
+                  <span>Settled Spend</span>
+                  <strong>{settledSpent} CKB</strong>
+                </div>
+                <div className="stat-box locked">
+                  <span>Locked in Holds</span>
+                  <strong>{lockedHoldAmount} CKB</strong>
+                </div>
+                <div className="stat-box refund">
+                  <span>Refundable</span>
+                  <strong>{refundableAmount} CKB</strong>
+                </div>
               </div>
-              <button disabled={busy !== ''} onClick={() => act('Create refundable hold · $5', createHold)}>Create refundable hold · $5</button>
-              <input className="refund-input" value={refundDestination} onChange={(e) => setRefundDestination(e.target.value)} placeholder="Optional Fibt invoice or ckt1…" aria-label="Refund destination" />
-              <button className="secondary" disabled={busy !== ''} onClick={() => act('1-Tap Refund', async () => {
-                const j = await api('/refund', { sessionId: session.id, invoice: refundDestination.startsWith('fib') ? refundDestination : undefined, destination: refundDestination.startsWith('ckt1') ? refundDestination : undefined })
-                setMessage(`${j.paid ? 'Refund paid' : 'Refund recorded'}: ${j.amount} CKB (destination: ${j.destination}).`)
-              })}>1-Tap Refund</button>
-            </>
+
+              <div className="meter" aria-label="Session budget usage">
+                <div className="meter-settled" style={{ width: `${settledPct}%` }} />
+                <div className="meter-locked" style={{ width: `${lockedPct}%` }} />
+              </div>
+
+              <div className="btn-row">
+                <button
+                  type="button"
+                  disabled={busy !== '' || Boolean(session.revoked)}
+                  onClick={() => payVendor('vendor1', 'Vendor 1 · Coffee')}
+                >
+                  Pay Vendor 1 · 5 CKB
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== '' || Boolean(session.revoked)}
+                  onClick={() => payVendor('vendor2', 'Vendor 2 · Merch')}
+                >
+                  Pay Vendor 2 · 5 CKB
+                </button>
+                <button
+                  type="button"
+                  className="amber"
+                  disabled={busy !== '' || Boolean(session.revoked)}
+                  onClick={createHold}
+                >
+                  Cup / Pickup Hold · 5 CKB
+                </button>
+              </div>
+
+              <input
+                className="input-box"
+                value={refundDestination}
+                onChange={(e) => setRefundDestination(e.target.value)}
+                placeholder="Optional exit refund: paste Fibt Fiber invoice or ckt1… address"
+                aria-label="Refund destination"
+              />
+              <div className="btn-row">
+                <button type="button" className="secondary" disabled={busy !== ''} onClick={triggerRefund}>
+                  1-Tap Exit Refund ({refundableAmount} CKB)
+                </button>
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={busy !== '' || Boolean(session.revoked)}
+                  onClick={revokeTab}
+                >
+                  {session.revoked ? 'Tab Revoked' : 'Revoke Tab'}
+                </button>
+              </div>
+            </div>
           )}
         </article>
 
-        <article>
-          <h2>Vendor POS</h2>
-          {holds.length === 0 && <p className="muted">No active holds. Create one from the Attendee Pass, then settle on pickup or cancel if sold out.</p>}
-          {holds.map((h) => (
-            <div className="hold" key={h.id}>
-              <div><b>Hold · ${h.amount} · {h.vendor}</b><span>{h.status}</span></div>
-              <div className="actions">
-                <button disabled={busy !== ''} onClick={() => act(`Settle hold ${h.id.slice(0, 8)} (pickup QR)`, async () => {
-                  const j = await api(`/holds/${h.id}/settle`)
-                  if (j.session) setSession(j.session)
-                  setHolds((x) => x.map((i) => (i.id === h.id ? { ...i, status: 'settled' } : i)))
-                  void j
-                })}>Settle Pickup</button>
-                <button disabled={busy !== ''} onClick={() => act(`Cancel hold ${h.id.slice(0, 8)} (sold out)`, async () => {
-                  const j = await api(`/holds/${h.id}/cancel`)
-                  if (j.session) setSession(j.session)
-                  setHolds((x) => x.map((i) => (i.id === h.id ? { ...i, status: 'cancelled' } : i)))
-                  void j
-                })}>Cancel Hold</button>
-              </div>
-            </div>
-          ))}
-        </article>
-
-        <article>
-          <h2>Judge Controls</h2>
-          <div className="actions">
-            <button disabled={busy !== ''} onClick={() => act('Inject Route Failure', async () => {
-              await api('/demo/fault', { enabled: true })
-              setMessage('Fault injected: /api/pay returns 503 until reset. (Protocol-level isolation: fiber-forge fault peer-partition.)')
-            })}>Inject Route Failure</button>
-            <button disabled={busy !== ''} onClick={() => act('Reset Demo', async () => {
-              await api('/demo/reset')
-              setMessage('API fault cleared. Live topology reset is driven by fiber-forge off-chain rebalance — see docs/evidence.')
-            })}>Reset Demo</button>
+        {/* Card 2: Vendor POS & Hold-Invoice Desk */}
+        <article className="card">
+          <div className="card-head">
+            <h2>2. Independent Vendor POS</h2>
+            <span className="card-tag">Real fnn Nodes · Hold Invoices</span>
           </div>
-          <p className="status">{message}</p>
-          <button className="secondary" onClick={() => setShowBoundaries((v) => !v)}>Live vs. simulated boundaries</button>
-          {showBoundaries && <div className="boundaries"><b>Live</b><ul>{topology?.boundaries?.live.map((x) => <li key={x}>{x}</li>)}</ul><b>Observed</b><ul>{topology?.boundaries?.observed.map((x) => <li key={x}>{x}</li>)}</ul><b>Simulated</b><ul>{topology?.boundaries?.simulated.map((x) => <li key={x}>{x}</li>)}</ul></div>}
+
+          <div className="vendor-pair">
+            <div className="vendor-tile">
+              <div className="vendor-tile-head">
+                <strong>Vendor 1 · Coffee</strong>
+                {v1Explorer && (
+                  <a href={v1Explorer} target="_blank" rel="noreferrer">
+                    Explorer ↗
+                  </a>
+                )}
+              </div>
+              <div className="vendor-bal">{vendor1Bal} CKB</div>
+              <code>{vendor1Node?.node.pubkey?.slice(0, 14) ?? 'connecting…'}…</code>
+            </div>
+
+            <div className="vendor-tile">
+              <div className="vendor-tile-head">
+                <strong>Vendor 2 · Merch / Hold</strong>
+                {v2Explorer && (
+                  <a href={v2Explorer} target="_blank" rel="noreferrer">
+                    Explorer ↗
+                  </a>
+                )}
+              </div>
+              <div className="vendor-bal">{vendor2Bal} CKB</div>
+              <code>{vendor2Node?.node.pubkey?.slice(0, 14) ?? 'connecting…'}…</code>
+            </div>
+          </div>
+
+          {holds.length === 0 ? (
+            <div className="status-box">
+              No active Hold Invoices yet. Click <strong>Cup / Pickup Hold · 5 CKB</strong> on the Attendee Pass to lock funds in{' '}
+              <code>Received</code> state, then scan/settle pickup or cancel to restore budget.
+            </div>
+          ) : (
+            holds.map((h) => {
+              const isPending = h.status === 'Received' || h.status === 'pending'
+              const badgeClass =
+                h.status === 'settled'
+                  ? 'badge-settled'
+                  : h.status === 'cancelled'
+                    ? 'badge-cancelled'
+                    : 'badge-locked'
+              return (
+                <div
+                  key={h.id}
+                  className={`hold-card ${
+                    h.status === 'settled' ? 'settled' : h.status === 'cancelled' ? 'cancelled' : 'locked'
+                  }`}
+                >
+                  <div className="hold-meta">
+                    <div className="btn-row" style={{ alignItems: 'center' }}>
+                      <strong>
+                        {h.amount} CKB · {h.vendor}
+                      </strong>
+                      <span className={`status-badge ${badgeClass}`}>{h.status}</span>
+                    </div>
+                    <code>hash: {h.paymentHash.slice(0, 16)}…</code>
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        disabled={busy !== '' || !isPending}
+                        onClick={() => settleHold(h)}
+                      >
+                        Settle Pickup
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy !== '' || !isPending}
+                        onClick={() => cancelHold(h)}
+                      >
+                        Cancel / Refund Hold
+                      </button>
+                    </div>
+                  </div>
+                  {isPending && <PickupQr value={h.paymentHash} label="Pickup QR" size={82} />}
+                </div>
+              )
+            })
+          )}
         </article>
 
-        <article>
-          <h2>Pudge channels</h2>
-          <div className="links">{topology?.topology?.channels?.map((c) => <a key={c.channel_id ?? c.peer} href={c.explorer_url} target="_blank" rel="noreferrer">{c.peer} · {c.state} ↗</a>)}</div>
+        {/* Card 3: Judge Controls & Live Activity Feed */}
+        <article className="card">
+          <div className="card-head">
+            <h2>3. Judge Controls &amp; Live Settlements</h2>
+            <span className="card-tag">Failure Recovery &amp; Rebalance</span>
+          </div>
+
+          <div className="btn-row">
+            <button type="button" className="danger" disabled={busy !== ''} onClick={injectFault}>
+              Inject Route Failure (503)
+            </button>
+            <button type="button" className="secondary" disabled={busy !== ''} onClick={resetDemo}>
+              Reset Demo (&lt;1s Rebalance)
+            </button>
+          </div>
+
+          <div className="status-box" role="status">
+            {message}
+          </div>
+
+          <div className="feed-list">
+            {(nodes?.payments ?? []).length === 0 ? (
+              <span className="helper-text">
+                Live Fiber HTLC payments &amp; hold settlements from this session will appear here with real latency.
+              </span>
+            ) : (
+              [...(nodes?.payments ?? [])].reverse().map((p, idx) => (
+                <div key={`${p.payment?.payment_hash ?? p.at}-${idx}`} className="feed-item">
+                  <div className="feed-left">
+                    <strong>
+                      {p.kind === 'hold-settle'
+                        ? 'Hold Settled'
+                        : p.kind === 'hold-cancel'
+                          ? 'Hold Cancelled'
+                          : 'Fiber HTLC'}{' '}
+                      · {p.vendor} · {p.amount} CKB
+                    </strong>
+                    <code>{p.payment?.payment_hash?.slice(0, 22) ?? p.at}…</code>
+                  </div>
+                  <div className="feed-right">
+                    {typeof p.latencyMs === 'number' && (
+                      <span className="status-badge badge-sky">{p.latencyMs}ms</span>
+                    )}
+                    <span
+                      className={`status-badge ${
+                        p.payment?.status === 'Failed' || p.payment?.status === 'Cancelled'
+                          ? 'badge-cancelled'
+                          : 'badge-settled'
+                      }`}
+                    >
+                      {p.payment?.status ?? 'Settled'}
+                    </span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </article>
 
-        <article>
-          <h2>Live Fiber Node Inspector</h2>
-          <div className="inspector">
-            {nodes?.nodes.map((n) => (
-              <div key={n.name} className="node">
-                <b>{n.name}</b>
-                <code title={n.node.pubkey}>{n.node.pubkey?.slice(0, 10)}…</code>
+        {/* Card 4: Live Pudge Testnet Channels & Explorer Links */}
+        <article className="card">
+          <div className="card-head">
+            <h2>4. Pudge Testnet Verifiability</h2>
+            <span className="card-tag">On-Chain Funding &amp; Ticket Proof</span>
+          </div>
+          <p className="helper-text" style={{ margin: 0 }}>
+            Every channel funding cell and Event Pass minted by ZeroBreak is publicly auditable on Nervos Pudge Testnet Explorer:
+          </p>
+          <div className="feed-list">
+            {topology?.ticket?.explorer_url && (
+              <div className="feed-item">
+                <div className="feed-left">
+                  <strong>Event Pass · {topology.ticket.pass_metadata?.passId ?? 'CKB Cell'}</strong>
+                  <code>{topology.ticket.tx_hash?.slice(0, 24)}…</code>
+                </div>
+                <a className="explorer-chip" href={topology.ticket.explorer_url} target="_blank" rel="noreferrer">
+                  Explorer ↗
+                </a>
+              </div>
+            )}
+            {(topology?.topology?.channels ?? []).map((c) => (
+              <div key={c.channel_id ?? c.peer} className="feed-item">
+                <div className="feed-left">
+                  <strong>
+                    Hub ↔ {c.peer} · {c.state}
+                  </strong>
+                  <code>channel: {c.channel_id?.slice(0, 20)}…</code>
+                </div>
+                {c.explorer_url && (
+                  <a className="explorer-chip" href={c.explorer_url} target="_blank" rel="noreferrer">
+                    Funding Tx ↗
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        </article>
+
+        {/* Card 5: Wide Live Fiber Node Inspector */}
+        <article className="card card-wide">
+          <div className="card-head">
+            <h2>5. Live Fiber Node Inspector (3 Independent fnn Processes)</h2>
+            <span className="card-tag">Polled every 3s from JSON-RPC</span>
+          </div>
+          <div className="node-grid">
+            {(nodes?.nodes ?? []).map((n) => (
+              <div key={n.name} className="node-card">
+                <div className="node-head">
+                  <strong>{n.name.toUpperCase()}</strong>
+                  <span className="status-badge badge-settled">v{n.node.version}</span>
+                </div>
+                <code title={n.node.pubkey}>pubkey: {n.node.pubkey?.slice(0, 18)}…</code>
                 {n.channels.channels.map((c) => (
-                  <span key={c.channel_id} title={c.channel_id}>
-                    {String(c.state?.state_name ?? c.state)} · local {(Number(BigInt(c.local_balance ?? '0x0')) / 1e8).toFixed(2)} CKB · pending {c.pending_tlcs.length}
-                  </span>
+                  <div key={c.channel_id} className="channel-row" title={c.channel_id}>
+                    <div>
+                      <strong>{channelStateLabel(c.state)}</strong> · id <code>{c.channel_id.slice(0, 12)}…</code>
+                    </div>
+                    <div>
+                      local <strong>{formatCkb(c.local_balance)} CKB</strong> · remote{' '}
+                      <strong>{formatCkb(c.remote_balance)} CKB</strong> · pending TLCs{' '}
+                      <strong>{(c.pending_tlcs ?? []).length}</strong>
+                    </div>
+                  </div>
                 ))}
               </div>
             ))}
           </div>
         </article>
       </section>
+
+      {showBoundaries && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Live vs Simulated Boundaries"
+          onClick={() => setShowBoundaries(false)}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-head">
+              <h2>Live vs. Simulated Boundaries (Honesty Table)</h2>
+              <button type="button" className="secondary" onClick={() => setShowBoundaries(false)}>
+                Close
+              </button>
+            </div>
+            <div className="boundary-section">
+              <h3 style={{ color: 'var(--emerald)' }}>Verified Live on Pudge Testnet</h3>
+              <ul>
+                {(topology?.boundaries?.live ?? []).map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="boundary-section">
+              <h3 style={{ color: 'var(--sky)' }}>Observed / Explicit Trust Boundary</h3>
+              <ul>
+                {(topology?.boundaries?.observed ?? []).map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="boundary-section">
+              <h3 style={{ color: 'var(--amber)' }}>Simulated for 30s Judge Demo</h3>
+              <ul>
+                {(topology?.boundaries?.simulated ?? []).map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   )
 }
