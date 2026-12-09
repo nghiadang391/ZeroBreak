@@ -3,6 +3,10 @@
 > **Programmable Event Pass & Zero-Breakage Fiber Venue Tab**  
 > Built for *Show Me the Use Case: Fiber Network Product Hackathon* (Nervos CKB, Dec 4–18, 2026).
 
+### 🌐 Live Hosted Judge Demo (Zero Docker Required)
+- **Live App (30-second Judge Tour on CKB Public Pudge Testnet):** [`https://homeserver.tail361061.ts.net:8443`](https://homeserver.tail361061.ts.net:8443)
+- **Backed by:** 3 independent `FNN v0.9.0-rc7` nodes (`Venue Hub`, `Vendor 1`, `Vendor 2`) running 24/7 on CKB Public Pudge Testnet (`Fibt`).
+
 ## The Problem ("Breakage")
 At festivals, conferences, night markets, and campus fairs, closed-loop cashless wristbands create three major pain points:
 1. **Attendees lose 10–20% of loaded funds ("breakage")** to unspent balances, $3–$5 manual refund fees, minimum refund thresholds, and short claim windows.
