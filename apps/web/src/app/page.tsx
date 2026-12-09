@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { PickupQr } from './PickupQr'
 
+const STORAGE_KEY = 'zerobreak_demo_state_v1'
+
 type Session = {
   id: string
   maxBudget: number
@@ -30,6 +32,11 @@ type ChannelInfo = {
 type Topology = {
   environment: string
   currency: string
+  runtimeHealth?: {
+    status: 'healthy' | 'degraded'
+    liveNodes: number
+    totalNodes: number
+  }
   topology?: {
     channels?: ChannelInfo[]
   }
@@ -60,10 +67,12 @@ type LiveChannel = {
 
 type LiveNode = {
   name: string
+  status?: 'ok' | 'error'
+  error?: string
   node: {
     pubkey: string
     version: string
-  }
+  } | null
   channels: {
     channels: LiveChannel[]
   }
@@ -82,9 +91,13 @@ type PaymentActivity = {
 }
 
 type NodesPayload = {
+  status?: 'healthy' | 'degraded'
+  liveCount?: number
+  totalCount?: number
   nodes: LiveNode[]
   payments: PaymentActivity[]
   faultInjected: boolean
+  faultedSessions?: string[]
 }
 
 function formatCkb(hexShannons?: string): string {
@@ -101,6 +114,22 @@ function channelStateLabel(state: LiveChannel['state']): string {
   return String(state?.state_name ?? 'Unknown')
 }
 
+function friendlyError(raw: string): string {
+  if (/SESSION_NOT_FOUND|Session not found|Demo session not found/i.test(raw)) {
+    return 'Your demo session expired or reset — click "Authorize 40 CKB Venue Tab" to start a fresh tab.'
+  }
+  if (/HOLD_NOT_FOUND|hold was not found/i.test(raw)) {
+    return 'That pickup hold is no longer active.'
+  }
+  if (/BUDGET_EXCEEDED/i.test(raw)) {
+    return 'Amount exceeds your remaining 40 CKB venue tab budget — cancel a hold or reset demo to continue.'
+  }
+  if (/UPSTREAM_NODE_UNAVAILABLE|fetch failed/i.test(raw)) {
+    return 'Live node telemetry is temporarily unreachable; check the static Pudge Explorer links below.'
+  }
+  return raw
+}
+
 export default function Home() {
   const [session, setSession] = useState<Session | undefined>()
   const [holds, setHolds] = useState<Hold[]>([])
@@ -113,6 +142,7 @@ export default function Home() {
   const [refundDestination, setRefundDestination] = useState('')
   const [walletStatus, setWalletStatus] = useState('1-Click Judge Demo active (optional wallet)')
   const [showBoundaries, setShowBoundaries] = useState(false)
+  const [hydrated, setHydrated] = useState(false)
 
   // Track 5-step Judge Tour progress
   const [paidStall, setPaidStall] = useState(false)
@@ -120,13 +150,56 @@ export default function Home() {
   const [testedFault, setTestedFault] = useState(false)
   const [testedRefund, setTestedRefund] = useState(false)
 
+  // Restore active demo session across accidental browser refreshes
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(STORAGE_KEY)
+      if (saved) {
+        const parsed = JSON.parse(saved) as {
+          session?: Session
+          holds?: Hold[]
+          paidStall?: boolean
+          testedHoldFlow?: boolean
+          testedFault?: boolean
+          testedRefund?: boolean
+        }
+        if (parsed.session) setSession(parsed.session)
+        if (Array.isArray(parsed.holds)) setHolds(parsed.holds)
+        if (parsed.paidStall) setPaidStall(true)
+        if (parsed.testedHoldFlow) setTestedHoldFlow(true)
+        if (parsed.testedFault) setTestedFault(true)
+        if (parsed.testedRefund) setTestedRefund(true)
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      setHydrated(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!hydrated) return
+    try {
+      if (!session && holds.length === 0) {
+        sessionStorage.removeItem(STORAGE_KEY)
+      } else {
+        sessionStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({ session, holds, paidStall, testedHoldFlow, testedFault, testedRefund }),
+        )
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [hydrated, session, holds, paidStall, testedHoldFlow, testedFault, testedRefund])
+
   const refresh = useCallback(async () => {
     try {
       const r = await fetch('/api/nodes/live', { cache: 'no-store' })
       if (!r.ok) return
       setNodes((await r.json()) as NodesPayload)
     } catch {
-      setMessage('Live node inspector unavailable — check that hub-api is running.')
+      // preserve last known state without spamming error banners during transient blips
     }
   }, [])
 
@@ -155,9 +228,10 @@ export default function Home() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body ?? {}),
     })
-    const j = (await r.json()) as T & { error?: string; message?: string }
+    const j = (await r.json()) as T & { error?: string; message?: string; code?: string }
     if (!r.ok) {
-      throw new Error(`${r.status}: ${j.error ?? j.message ?? 'request failed'}`)
+      const raw = `${j.code ? `[${j.code}] ` : ''}${j.error ?? j.message ?? `HTTP ${r.status}`}`
+      throw new Error(friendlyError(raw))
     }
     return j
   }, [])
@@ -186,6 +260,7 @@ export default function Home() {
       setHolds([])
       setPaidStall(false)
       setTestedHoldFlow(false)
+      setTestedFault(false)
       setTestedRefund(false)
       return `Venue tab authorized: ${j.maxBudget} CKB bounded session ready (${currency} on ${environment}).`
     })
@@ -234,7 +309,6 @@ export default function Home() {
         )
         return `Hold locked (${locked.invoice.status}) in ${locked.latencyMs ?? 0}ms! Vendor 2 POS now shows Pickup QR — click Settle Pickup or Cancel Hold.`
       } catch (err) {
-        // Sync restored session if fault gate blocked lock
         setHolds((prev) =>
           prev.map((h) => (h.id === created.hold.id ? { ...h, status: 'cancelled' } : h)),
         )
@@ -296,18 +370,21 @@ export default function Home() {
 
   const injectFault = () =>
     act('Inject Route Failure', async () => {
-      await api('/demo/fault', { enabled: true })
+      await api('/demo/fault', { enabled: true, sessionId: session?.id })
       setTestedFault(true)
-      return 'Fault active: Vendor route returns 503 until Reset Demo. Try paying a stall to verify zero balance loss.'
+      return session?.id
+        ? 'Session-scoped fault active: Vendor route returns 503 for your tab until Reset Demo (other concurrent judges unaffected).'
+        : 'Fault active: Vendor route returns 503 until Reset Demo.'
     })
 
   const resetDemo = () =>
     act('Reset Demo (<1s Rebalance)', async () => {
       const j = await api<{
         rebalances?: Array<{ vendor: string; amountShannons: string; status: string }>
-      }>('/demo/reset')
+      }>('/demo/reset', { sessionId: session?.id })
       setSession(undefined)
       setHolds([])
+      setTestedFault(false)
       setTestedRefund(false)
       const summary = (j.rebalances ?? [])
         .map((r) => `${r.vendor}:${r.status}`)
@@ -330,10 +407,16 @@ export default function Home() {
 
   const vendor1Node = nodes?.nodes.find((n) => n.name === 'vendor1')
   const vendor2Node = nodes?.nodes.find((n) => n.name === 'vendor2')
-  const vendor1Bal = formatCkb(vendor1Node?.channels.channels[0]?.local_balance)
-  const vendor2Bal = formatCkb(vendor2Node?.channels.channels[0]?.local_balance)
+  const vendor1Bal = vendor1Node?.status === 'error' ? 'offline' : `${formatCkb(vendor1Node?.channels.channels[0]?.local_balance)} CKB`
+  const vendor2Bal = vendor2Node?.status === 'error' ? 'offline' : `${formatCkb(vendor2Node?.channels.channels[0]?.local_balance)} CKB`
   const v1Explorer = topology?.topology?.channels?.find((c) => c.peer === 'vendor1')?.explorer_url
   const v2Explorer = topology?.topology?.channels?.find((c) => c.peer === 'vendor2')?.explorer_url
+
+  const sessionFaultActive = Boolean(
+    nodes?.faultInjected || (session && nodes?.faultedSessions?.includes(session.id)),
+  )
+  const degraded = nodes?.status === 'degraded'
+  const liveCount = nodes?.liveCount ?? nodes?.nodes.filter((n) => n.status !== 'error').length ?? 0
 
   const activeStep = !session
     ? 1
@@ -355,9 +438,14 @@ export default function Home() {
           <span>ZeroBreak · Fiber Venue Tab</span>
         </div>
         <div className="topbar-pills">
-          <span className={`pill ${nodes?.faultInjected ? 'pill-fault' : 'pill-live'}`}>
-            <span className={`dot ${nodes?.faultInjected ? 'fault' : ''}`} />
-            {environment.toUpperCase()} · {currency} · {nodes?.faultInjected ? 'FAULT ACTIVE' : '3 FNN NODES LIVE'}
+          <span className={`pill ${sessionFaultActive ? 'pill-fault' : 'pill-live'}`}>
+            <span className={`dot ${sessionFaultActive ? 'fault' : ''}`} />
+            {environment.toUpperCase()} · {currency} ·{' '}
+            {sessionFaultActive
+              ? 'FAULT ACTIVE'
+              : degraded
+                ? `${liveCount}/3 FNN NODES`
+                : '3 FNN NODES LIVE'}
           </span>
           <button className="ghost" type="button" onClick={() => setShowBoundaries(true)}>
             Live vs. Simulated Boundaries
@@ -392,7 +480,7 @@ export default function Home() {
         ))}
       </section>
 
-      {nodes?.faultInjected && (
+      {sessionFaultActive && (
         <div className="fault-banner" role="alert">
           <span>
             <strong>Route Failure Injected:</strong> Payments &amp; hold locks return HTTP 503 while your attendee session balance stays safely untouched.
@@ -400,6 +488,22 @@ export default function Home() {
           <button type="button" className="secondary" disabled={busy !== ''} onClick={resetDemo}>
             Clear Fault &amp; Rebalance
           </button>
+        </div>
+      )}
+
+      {degraded && (
+        <div
+          className="fault-banner"
+          role="status"
+          style={{
+            background: 'rgba(251, 191, 36, 0.14)',
+            borderColor: 'rgba(251, 191, 36, 0.5)',
+            color: '#fef3c7',
+          }}
+        >
+          <span>
+            <strong>Degraded Node Telemetry ({liveCount}/3 FNN nodes online):</strong> Partial runtime state shown below; static Pudge Explorer links remain verifiable.
+          </span>
         </div>
       )}
 
@@ -551,8 +655,8 @@ export default function Home() {
                   </a>
                 )}
               </div>
-              <div className="vendor-bal">{vendor1Bal} CKB</div>
-              <code>{vendor1Node?.node.pubkey?.slice(0, 14) ?? 'connecting…'}…</code>
+              <div className="vendor-bal">{vendor1Bal}</div>
+              <code>{vendor1Node?.node?.pubkey ? `${vendor1Node.node.pubkey.slice(0, 14)}…` : 'connecting…'}</code>
             </div>
 
             <div className="vendor-tile">
@@ -564,8 +668,8 @@ export default function Home() {
                   </a>
                 )}
               </div>
-              <div className="vendor-bal">{vendor2Bal} CKB</div>
-              <code>{vendor2Node?.node.pubkey?.slice(0, 14) ?? 'connecting…'}…</code>
+              <div className="vendor-bal">{vendor2Bal}</div>
+              <code>{vendor2Node?.node?.pubkey ? `${vendor2Node.node.pubkey.slice(0, 14)}…` : 'connecting…'}</code>
             </div>
           </div>
 
@@ -627,7 +731,7 @@ export default function Home() {
         <article className="card">
           <div className="card-head">
             <h2>3. Judge Controls &amp; Live Settlements</h2>
-            <span className="card-tag">Failure Recovery &amp; Rebalance</span>
+            <span className="card-tag">Session-Scoped Fault &amp; Rebalance</span>
           </div>
 
           <div className="btn-row">
@@ -646,7 +750,7 @@ export default function Home() {
           <div className="feed-list">
             {(nodes?.payments ?? []).length === 0 ? (
               <span className="helper-text">
-                Live Fiber HTLC payments &amp; hold settlements from this session will appear here with real latency.
+                Live Fiber HTLC payments &amp; hold settlements from this cluster will appear here with real latency.
               </span>
             ) : (
               [...(nodes?.payments ?? [])].reverse().map((p, idx) => (
@@ -732,21 +836,31 @@ export default function Home() {
               <div key={n.name} className="node-card">
                 <div className="node-head">
                   <strong>{n.name.toUpperCase()}</strong>
-                  <span className="status-badge badge-settled">v{n.node.version}</span>
+                  {n.status === 'error' || !n.node ? (
+                    <span className="status-badge badge-failed">offline</span>
+                  ) : (
+                    <span className="status-badge badge-settled">v{n.node.version}</span>
+                  )}
                 </div>
-                <code title={n.node.pubkey}>pubkey: {n.node.pubkey?.slice(0, 18)}…</code>
-                {n.channels.channels.map((c) => (
-                  <div key={c.channel_id} className="channel-row" title={c.channel_id}>
-                    <div>
-                      <strong>{channelStateLabel(c.state)}</strong> · id <code>{c.channel_id.slice(0, 12)}…</code>
-                    </div>
-                    <div>
-                      local <strong>{formatCkb(c.local_balance)} CKB</strong> · remote{' '}
-                      <strong>{formatCkb(c.remote_balance)} CKB</strong> · pending TLCs{' '}
-                      <strong>{(c.pending_tlcs ?? []).length}</strong>
-                    </div>
-                  </div>
-                ))}
+                {n.status === 'error' || !n.node ? (
+                  <span className="helper-text">RPC unreachable: {n.error ?? 'node offline'}</span>
+                ) : (
+                  <>
+                    <code title={n.node.pubkey}>pubkey: {n.node.pubkey.slice(0, 18)}…</code>
+                    {n.channels.channels.map((c) => (
+                      <div key={c.channel_id} className="channel-row" title={c.channel_id}>
+                        <div>
+                          <strong>{channelStateLabel(c.state)}</strong> · id <code>{c.channel_id.slice(0, 12)}…</code>
+                        </div>
+                        <div>
+                          local <strong>{formatCkb(c.local_balance)} CKB</strong> · remote{' '}
+                          <strong>{formatCkb(c.remote_balance)} CKB</strong> · pending TLCs{' '}
+                          <strong>{(c.pending_tlcs ?? []).length}</strong>
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
               </div>
             ))}
           </div>

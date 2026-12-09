@@ -133,9 +133,13 @@ export interface NewInvoiceParams {
 export class FnnClient {
   private rpcId = 0
   readonly endpoint: string
-  constructor(endpoint: string) { this.endpoint = endpoint }
+  readonly timeoutMs: number
+  constructor(endpoint: string, timeoutMs = 10_000) {
+    this.endpoint = endpoint
+    this.timeoutMs = timeoutMs
+  }
 
-  private async call<T>(method: string, params?: object | null): Promise<T> {
+  private async call<T>(method: string, params?: object | null, timeoutMs?: number): Promise<T> {
     const body: Record<string, unknown> = { jsonrpc: '2.0', id: ++this.rpcId, method }
     // FNN encodes a single-struct params field as a positional array.
     if (params !== undefined && params !== null) body.params = [params]
@@ -143,6 +147,7 @@ export class FnnClient {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs ?? this.timeoutMs),
     })
     if (!response.ok) throw new FnnRpcError(method, `HTTP ${response.status} @ ${this.endpoint}`)
     const json = (await response.json()) as { result?: T; error?: { code?: number; message?: string } }
@@ -150,8 +155,8 @@ export class FnnClient {
     return json.result as T
   }
 
-  nodeInfo(): Promise<FnnNodeInfo> { return this.call('node_info') }
-  listChannels(): Promise<{ channels: FnnChannel[] }> { return this.call('list_channels', {}) }
+  nodeInfo(timeoutMs?: number): Promise<FnnNodeInfo> { return this.call('node_info', null, timeoutMs) }
+  listChannels(timeoutMs?: number): Promise<{ channels: FnnChannel[] }> { return this.call('list_channels', {}, timeoutMs) }
   newInvoice(params: NewInvoiceParams = {}): Promise<FnnNewInvoiceResult> {
     const { amountCkb = 0, currency = currencyForEnvironment(), description, expirySeconds = 3600, paymentHash, preimage } = params
     const body: Record<string, unknown> = {
