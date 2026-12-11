@@ -152,7 +152,7 @@ sequenceDiagram
 
 ### 4.3 Zero-Breakage Exit Refund & Off-Chain Demo Reset
 
-- **Exit Refund (`POST /api/refund`):** Validates `sessionId`, calculates `remainingBalance = maxBudget - spent`, parses the user's external `Fibt` Fiber invoice via `parse_invoice`, enforces `BigInt(invoice.amount) <= BigInt(Math.floor(remainingBalance * 100_000_000))` (returning `409 REFUND_EXCEEDS_BALANCE` otherwise), pays via `hub.sendPayment` + `hub.waitForPayment`, and marks the tab fully swept (`session.spent = session.maxBudget`).
+- **Exit Refund (`POST /api/refund`):** Validates `sessionId` and calculates `remainingBalance = maxBudget - spent`. When `invoice` is omitted (address-only / preflight check), it returns `{ ok: true, amount, destination, note }` without modifying `session.spent`. When a live `Fibt` Fiber invoice is supplied, it parses it via `parse_invoice`, enforces `BigInt(invoice.amount) <= BigInt(Math.floor(remainingBalance * 100_000_000))` (returning `409 REFUND_EXCEEDS_BALANCE` otherwise), pays via `hub.sendPayment` + `hub.waitForPayment`, and marks the tab fully swept (`session.spent = session.maxBudget`).
 - **Demo Reset (`POST /api/demo/reset`):** Clears faults (scoped to `sessionId` if provided, or global if omitted), cancels lingering pending holds (restoring their reserved budgets), and runs best-effort **Vendor → Hub reverse payments** using each vendor's measured `local_balance` minus a `1 CKB` (`100_000_000n` shannons) reserve, capped at `100 CKB` (`10_000_000_000n` shannons) per vendor per reset.
 
 ---
@@ -196,7 +196,7 @@ sequenceDiagram
 | `POST /api/holds/:id/lock` | Route Hub HTLC to lock hold invoice (`Open → Received`); release reservation on error/fault |
 | `POST /api/holds/:id/settle` | Reveal `preimage` to `settle_invoice` on vendor node |
 | `POST /api/holds/:id/cancel` | Call `cancel_invoice` on vendor node and restore `session.spent` |
-| `POST /api/refund` | Pay external `Fibt` Fiber invoice up to `remainingBalance` and zero remaining balance |
+| `POST /api/refund` | Return preflight remaining balance if `invoice` omitted, or pay external `Fibt` invoice up to `remainingBalance` and zero balance |
 | `POST /api/demo/fault` | Toggle deterministic route-failure gate (session-scoped when `sessionId` is supplied) |
 | `POST /api/demo/reset` | Clear faults, cancel pending holds, and perform Vendor → Hub off-chain reverse rebalances |
 
@@ -225,5 +225,5 @@ sequenceDiagram
   - `zerobreak-fnn-vendor2.service` (`:8402` RPC / `:8412` P2P)
   - `zerobreak-hub-api.service` (`:8788`, `ENV=pudge-testnet`)
   - `zerobreak-web.service` (`:3001`, `HUB_API_BASE=http://127.0.0.1:8788`)
-- **Runtime Proxy (`apps/web`):** Dynamic App Router handlers (`/api/[...path]/route.ts` and `/health/route.ts` with `force-dynamic` and `cache: 'no-store'`) resolve `HUB_API_BASE` at request time rather than baking upstream URLs at build time.
+- **Runtime Proxy & UI Persistence (`apps/web`):** Dynamic App Router handlers (`/api/[...path]/route.ts` and `/health/route.ts` with `force-dynamic` and `cache: 'no-store'`) resolve `HUB_API_BASE` at request time rather than baking upstream URLs at build time. Client-side UI (`apps/web/src/app/page.tsx`) persists active tab state and 5-step Judge Tour progress (`session`, `holds`, `paidStall`, `testedHoldFlow`, `testedFault`, `testedRefund`) in browser `sessionStorage` (`zerobreak_demo_state_v1`) so accidental refreshes preserve the active demo tab.
 - **Public HTTPS Hosting:** Exposed via Tailscale Funnel (`scripts/deploy/expose-public.sh`, `:8443 → http://127.0.0.1:3001`) at [`https://homeserver.tail361061.ts.net:8443`](https://homeserver.tail361061.ts.net:8443).
