@@ -37,6 +37,8 @@ Full topology and protocol evidence:
 
 ## Architecture
 
+For sequence diagrams, Fiber protocol findings (Issues #931 & #1717), API specs, and deployment architecture, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 - **`packages/fiber-rpc`**: Typed JSON-RPC client for `fnn` (`node_info`, `list_channels`, `new_invoice`, `get_invoice`, `settle_invoice`, `cancel_invoice`, `send_payment`, `get_payment`, CKB `blake2b-256` payment hash, and shannons conversion). Payment and hold-invoice waiting uses **traffic-aware adaptive backoff with in-flight coalescing** plus an embedded-style **IRQ wake-up hook** (`subscribe_store_changes` WebSocket `pubsub` is supported as an opt-in via `FNN_PUBSUB_ENABLED=1` with an automatic stall-detection watchdog, defaulting to `false` on `fnn v0.9.0-rc7` due to upstream Issue #1717 where `OutputPort` drops subscribers after >16 burst store changes).
 - **`apps/hub-api`**: Fastify API managing scoped venue sessions, real Fiber payments, hold-invoice lock/settle/cancel with automatic budget restoration, Fiber invoice refund payout, session-scoped fault injection (note: calling `POST /api/demo/reset` without a `sessionId` clears demo faults globally while the UI passes `sessionId`), and off-chain reverse rebalancing.
 - **`apps/web`**: Next.js Split-Screen Judge Tour UI (Attendee Pass, Vendor POS, Judge Controls, and Live Fiber Node Inspector).
