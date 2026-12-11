@@ -52,10 +52,11 @@ export const clientConfig = {
   vendor1: process.env.FNN_VENDOR1_RPC ?? 'http://127.0.0.1:8301',
   vendor2: process.env.FNN_VENDOR2_RPC ?? 'http://127.0.0.1:8302',
 }
+const clientOpts = { enablePubSub: process.env.FNN_PUBSUB_ENABLED === '1' }
 export const clients = {
-  hub: new FnnClient(clientConfig.hub),
-  vendor1: new FnnClient(clientConfig.vendor1),
-  vendor2: new FnnClient(clientConfig.vendor2),
+  hub: new FnnClient(clientConfig.hub, clientOpts),
+  vendor1: new FnnClient(clientConfig.vendor1, clientOpts),
+  vendor2: new FnnClient(clientConfig.vendor2, clientOpts),
 }
 const getVendor = (name: 'vendor1' | 'vendor2') => clients[name]
 const root = path.resolve(new URL('../../..', import.meta.url).pathname)
@@ -213,11 +214,17 @@ export function buildApp(): FastifyInstance {
     return reply.code(500).send({ error: err.message || 'Internal Server Error', code: 'INTERNAL_ERROR' })
   })
 
+  app.addHook('onClose', async () => {
+    for (const c of Object.values(clients)) c.close()
+  })
+
   app.get('/health', async () => ({
     service: 'zerobreak-hub-api',
     status: 'ok',
     environment: process.env.ENV ?? 'local-forge',
     currency: currencyForEnvironment(),
+    waitStrategy: 'adaptive-traffic-aware-with-irq-hook',
+    pubSubOptIn: process.env.FNN_PUBSUB_ENABLED === '1',
   }))
 
   app.get('/api/topology', async () => {
@@ -531,7 +538,7 @@ export function buildApp(): FastifyInstance {
         })
         const started = await getVendor(name).sendPayment(hubInvoice.invoice_address)
         const final = started.payment_hash
-          ? await getVendor(name).waitForPayment(started.payment_hash, { timeoutMs: 15_000, pollMs: 500 })
+          ? await getVendor(name).waitForPayment(started.payment_hash, { timeoutMs: 15_000 })
           : started
         rebalances.push({ vendor: name, amountShannons: `0x${amountShannons.toString(16)}`, status: final.status })
       } catch (error) {

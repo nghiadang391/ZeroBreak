@@ -279,7 +279,7 @@ export default function Home() {
       setSession(j.session)
       setPaidStall(true)
       const hashShort = j.payment.payment_hash ? ` (${j.payment.payment_hash.slice(0, 10)}…)` : ''
-      return `Paid ${stallLabel} 5 CKB via live Fiber HTLC in ${j.latencyMs}ms · status: ${j.payment.status ?? 'Success'}${hashShort}.`
+      return `Paid ${stallLabel} 5 CKB via live Fiber HTLC in ${j.latencyMs}ms round-trip · status: ${j.payment.status ?? 'Success'}${hashShort}.`
     })
 
   const createHold = () =>
@@ -307,7 +307,7 @@ export default function Home() {
         setHolds((prev) =>
           prev.map((h) => (h.id === created.hold.id ? { ...h, status: locked.invoice.status } : h)),
         )
-        return `Hold locked (${locked.invoice.status}) in ${locked.latencyMs ?? 0}ms! Vendor 2 POS now shows Pickup QR — click Settle Pickup or Cancel Hold.`
+        return `Hold locked (${locked.invoice.status}) in ${locked.latencyMs ?? 0}ms round-trip! Vendor 2 POS now shows Pickup QR — click Settle Pickup or Cancel Hold.`
       } catch (err) {
         setHolds((prev) =>
           prev.map((h) => (h.id === created.hold.id ? { ...h, status: 'cancelled' } : h)),
@@ -768,7 +768,9 @@ export default function Home() {
                   </div>
                   <div className="feed-right">
                     {typeof p.latencyMs === 'number' && (
-                      <span className="status-badge badge-sky">{p.latencyMs}ms</span>
+                      <span className="status-badge badge-sky" title="End-to-end payment round-trip">
+                        {p.latencyMs}ms rt
+                      </span>
                     )}
                     <span
                       className={`status-badge ${
