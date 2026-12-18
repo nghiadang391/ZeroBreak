@@ -130,4 +130,64 @@ describe('scoped venue session policy & error mapping', () => {
     spyV2.mockRestore()
     await app.close()
   })
+
+  it('rejects unknown sessionId on fault/reset, enforces invoice cap, and accounts exact/partial refunds', async () => {
+    const app = buildApp()
+
+    const badFault = await app.inject({ method: 'POST', url: '/api/demo/fault', payload: { enabled: true, sessionId: 'no-such-session' } })
+    expect(badFault.statusCode).toBe(404)
+    expect(badFault.json().code).toBe('SESSION_NOT_FOUND')
+
+    const badReset = await app.inject({ method: 'POST', url: '/api/demo/reset', payload: { sessionId: 'no-such-session' } })
+    expect(badReset.statusCode).toBe(404)
+    expect(badReset.json().code).toBe('SESSION_NOT_FOUND')
+
+    const hugeInv = await app.inject({ method: 'POST', url: '/api/vendors/vendor1/invoice', payload: { amount: 100 } })
+    expect(hugeInv.statusCode).toBe(400)
+    expect(hugeInv.json().code).toBe('INVOICE_AMOUNT_LIMIT')
+
+    const s = createSession(40)
+    authorizeSpend(s.id, 15) // 25 CKB remaining
+
+    const preflight = await app.inject({ method: 'POST', url: '/api/refund', payload: { sessionId: s.id, destination: 'ckt1ignored' } })
+    expect(preflight.statusCode).toBe(200)
+    expect(preflight.json().paid).toBe(false)
+    expect(preflight.json().destination).toBe('preflight-only')
+    expect(preflight.json().amount).toBe(25)
+
+    // Mock a 1 CKB invoice payout: must deduct only 1 CKB, leaving 24 CKB refundable
+    const spyParse = vi.spyOn(clients.hub, 'parseInvoice').mockResolvedValue({
+      invoice: { currency: 'Fibt', amount: '0x5f5e100', data: { timestamp: '0x0', payment_hash: '0x01', attrs: [] } },
+    })
+    const spySend = vi.spyOn(clients.hub, 'sendPayment').mockResolvedValue({
+      payment_hash: '0xabc',
+      status: 'Created',
+      created_at: '0x0',
+      last_updated_at: '0x0',
+      failed_error: null,
+      fee: '0x0',
+    })
+    const spyWait = vi.spyOn(clients.hub, 'waitForPayment').mockResolvedValue({
+      payment_hash: '0xabc',
+      status: 'Success',
+      created_at: '0x0',
+      last_updated_at: '0x0',
+      failed_error: null,
+      fee: '0x0',
+    })
+
+    const paidRes = await app.inject({ method: 'POST', url: '/api/refund', payload: { sessionId: s.id, invoice: 'fibt1valid' } })
+    expect(paidRes.statusCode).toBe(200)
+    const paidBody = paidRes.json()
+    expect(paidBody.paid).toBe(true)
+    expect(paidBody.paidAmount).toBe(1)
+    expect(paidBody.amount).toBe(1)
+    expect(paidBody.remainingAfter).toBe(24)
+    expect(remainingBalance(s.id)).toBe(24)
+
+    spyParse.mockRestore()
+    spySend.mockRestore()
+    spyWait.mockRestore()
+    await app.close()
+  })
 })

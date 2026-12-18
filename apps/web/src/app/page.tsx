@@ -124,6 +124,9 @@ function friendlyError(raw: string): string {
   if (/BUDGET_EXCEEDED/i.test(raw)) {
     return 'Amount exceeds your remaining 40 CKB venue tab budget — cancel a hold or reset demo to continue.'
   }
+  if (/INVOICE_NOT_PAYABLE|already paid or locked/i.test(raw)) {
+    return 'That Fiber invoice was already paid or locked — generate a fresh invoice from Vendor POS.'
+  }
   if (/UPSTREAM_NODE_UNAVAILABLE|fetch failed/i.test(raw)) {
     return 'Live node telemetry is temporarily unreachable; check the static Pudge Explorer links below.'
   }
@@ -343,21 +346,24 @@ export default function Home() {
       const j = await api<{
         ok: boolean
         amount: number
+        paidAmount?: number
+        remainingAfter?: number
         paid?: boolean
         destination: string
+        session?: Session
         payment?: { payment_hash?: string; status?: string }
       }>('/refund', {
         sessionId: session.id,
         invoice: isInvoice ? trimmed : undefined,
         destination: trimmed && !isInvoice ? trimmed : undefined,
       })
-      if (j.paid) {
-        setSession((prev) => (prev ? { ...prev, spent: prev.maxBudget } : prev))
+      if (j.session) {
+        setSession(j.session)
       }
       setTestedRefund(true)
       return j.paid
-        ? `Live Fiber refund settled (${j.amount} CKB paid to invoice ${j.payment?.payment_hash?.slice(0, 10) ?? ''}…)! Zero breakage.`
-        : `Exit refund verified: ${j.amount} CKB unlocked (destination: ${j.destination}). Paste a Fibt invoice above to test live Fiber payout.`
+        ? `Live Fiber refund settled: ${j.paidAmount ?? j.amount} CKB paid (${j.remainingAfter ?? 0} CKB remaining refundable, tx ${j.payment?.payment_hash?.slice(0, 10) ?? ''}…).`
+        : `Refund preflight: ${j.amount} CKB available. Paste a Fibt Fiber invoice above to test live off-chain payout (on-chain ckt1 sweeps are post-hackathon).`
     })
 
   const revokeTab = () =>
@@ -378,8 +384,9 @@ export default function Home() {
     })
 
   const resetDemo = () =>
-    act('Reset Demo (<1s Rebalance)', async () => {
+    act('Reset Demo & Rebalance', async () => {
       const j = await api<{
+        latencyMs?: number
         rebalances?: Array<{ vendor: string; amountShannons: string; status: string }>
       }>('/demo/reset', { sessionId: session?.id })
       setSession(undefined)
@@ -389,7 +396,8 @@ export default function Home() {
       const summary = (j.rebalances ?? [])
         .map((r) => `${r.vendor}:${r.status}`)
         .join(', ')
-      return `Demo reset cleanly (${summary || 'rebalanced'}). Ready for another 30-second tour.`
+      const timing = typeof j.latencyMs === 'number' ? ` in ${j.latencyMs}ms` : ''
+      return `Demo reset & rebalanced${timing} (${summary || 'rebalanced'}). Ready for another 30-second tour.`
     })
 
   const lockedHoldAmount = useMemo(
@@ -558,7 +566,7 @@ export default function Home() {
               className="secondary"
               onClick={() =>
                 setWalletStatus(
-                  'Optional JoyID/CKB binding: 1-click Demo Tab is active for 30s judging; paste any Fibt invoice or ckt1… address below for exit refund.',
+                  '1-Click Judge Demo is active for 30s testing. Paste a Fibt Fiber invoice below for a live off-chain refund (direct JoyID signing and L1 ckt1 sweeps are on the post-hackathon roadmap).',
                 )
               }
             >
@@ -618,7 +626,7 @@ export default function Home() {
                 className="input-box"
                 value={refundDestination}
                 onChange={(e) => setRefundDestination(e.target.value)}
-                placeholder="Optional exit refund: paste Fibt Fiber invoice or ckt1… address"
+                placeholder="Optional live payout: paste a Fibt Fiber invoice (leave blank for preflight)"
                 aria-label="Refund destination"
               />
               <div className="btn-row">
@@ -739,7 +747,7 @@ export default function Home() {
               Inject Route Failure (503)
             </button>
             <button type="button" className="secondary" disabled={busy !== ''} onClick={resetDemo}>
-              Reset Demo (&lt;1s Rebalance)
+              Reset Demo &amp; Rebalance
             </button>
           </div>
 

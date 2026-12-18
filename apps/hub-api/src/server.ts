@@ -267,7 +267,7 @@ export function buildApp(): FastifyInstance {
         simulated: [
           '1-Click Judge Demo Pass (pre-funded venue session so judges test in 30s without installing a wallet or Docker)',
           'UI "Inject Route Failure" toggle uses a deterministic 503 API gate (protocol-level peer-partition verified in Gate 1 fixtures)',
-          'Address-only refund logs external ckt1... payout boundary unless a live Fibt Fiber invoice is supplied',
+          'Preflight refund checks balance without sending an L1 sweep unless a live Fibt Fiber invoice is supplied',
         ],
       },
     }
@@ -319,17 +319,25 @@ export function buildApp(): FastifyInstance {
     } catch (error) {
       session.spent = Math.max(0, session.spent - amount)
       const message = error instanceof Error ? error.message : String(error)
-      if (/already|paid|duplicate/i.test(message)) {
-        return reply.code(409).send({ error: message, code: 'INVOICE_NOT_PAYABLE', session })
+      if (/already|paid|duplicate|Payment session already exists/i.test(message)) {
+        return reply.code(409).send({
+          error: 'That Fiber invoice was already paid or locked — generate a fresh invoice from Vendor POS.',
+          code: 'INVOICE_NOT_PAYABLE',
+          session,
+        })
       }
       throw error
     }
   })
 
+  const MAX_DEMO_INVOICE_CKB = 40
   app.post<{ Params: { vendor: string }; Body: { amount?: number; description?: string } }>('/api/vendors/:vendor/invoice', async (req) => {
     const body = req.body ?? {}
     const vendor = ensureVendor(req.params.vendor)
     const amount = ensurePositiveAmount(body.amount, 5)
+    if (amount > MAX_DEMO_INVOICE_CKB) {
+      throw new HttpError(400, `Demo vendor invoice amount cannot exceed ${MAX_DEMO_INVOICE_CKB} CKB`, 'INVOICE_AMOUNT_LIMIT')
+    }
     return getVendor(vendor).newInvoice({ amountCkb: amount, description: body.description ?? 'ZeroBreak stall charge' })
   })
 
@@ -445,9 +453,11 @@ export function buildApp(): FastifyInstance {
     if (!body.invoice) {
       return {
         ok: true,
+        paid: false,
         amount,
-        destination: body.destination ?? 'invoice-required',
-        note: 'Provide a Fiber invoice to receive the refundable session balance.',
+        remainingAfter: amount,
+        destination: 'preflight-only',
+        note: 'Preflight balance verified. Paste a Fibt Fiber invoice to execute a live off-chain payout (on-chain ckt1 sweeps are on the post-hackathon roadmap).',
       }
     }
     if (amount <= 0) return reply.code(409).send({ error: 'No refundable balance remains on this tab', code: 'ZERO_BALANCE', amount })
@@ -458,8 +468,12 @@ export function buildApp(): FastifyInstance {
       if (isNetworkUnavailable(error)) throw error
       throw new HttpError(400, 'Invalid Fiber invoice — paste a valid Fibt invoice', 'INVALID_INVOICE')
     }
+    const invoiceShannons = BigInt(parsedInvoice.invoice.amount)
+    if (invoiceShannons <= 0n) {
+      throw new HttpError(400, 'Refund invoice must specify a positive Fibt amount', 'INVALID_INVOICE')
+    }
     const shannons = BigInt(Math.floor(amount * 100_000_000))
-    if (BigInt(parsedInvoice.invoice.amount) > shannons) {
+    if (invoiceShannons > shannons) {
       return reply.code(409).send({ error: 'Invoice exceeds remaining refundable balance', code: 'REFUND_EXCEEDS_BALANCE', amount })
     }
     const started = await clients.hub.sendPayment(body.invoice)
@@ -467,14 +481,28 @@ export function buildApp(): FastifyInstance {
     if (payment.status !== 'Success') {
       return reply.code(502).send({ error: payment.failed_error ?? 'Refund payment did not settle', code: 'REFUND_FAILED', payment })
     }
-    session.spent = session.maxBudget
-    return { ok: true, amount, paid: true, payment, destination: body.destination ?? 'fiber-invoice' }
+    const paidAmount = Number(invoiceShannons) / 100_000_000
+    session.spent = Math.min(session.maxBudget, Number((session.spent + paidAmount).toFixed(8)))
+    const remainingAfter = remainingBalance(body.sessionId)
+    return {
+      ok: true,
+      paid: true,
+      paidAmount,
+      amount: paidAmount,
+      remainingAfter,
+      payment,
+      session,
+      destination: body.destination ?? 'fiber-invoice',
+    }
   })
 
   app.post<{ Body: { enabled?: boolean; sessionId?: string } }>('/api/demo/fault', async (req) => {
     const body = req.body ?? {}
     const enabled = body.enabled ?? true
-    if (body.sessionId) {
+    if (body.sessionId !== undefined) {
+      if (!sessions.has(body.sessionId)) {
+        throw new HttpError(404, 'Demo session not found — authorize a new venue tab', 'SESSION_NOT_FOUND')
+      }
       if (enabled) faultedSessions.add(body.sessionId)
       else faultedSessions.delete(body.sessionId)
       return {
@@ -493,8 +521,12 @@ export function buildApp(): FastifyInstance {
   })
 
   app.post<{ Body: { sessionId?: string } }>('/api/demo/reset', async (req) => {
+    const startedAt = Date.now()
     const body = req.body ?? {}
-    if (body.sessionId) {
+    if (body.sessionId !== undefined) {
+      if (!sessions.has(body.sessionId)) {
+        throw new HttpError(404, 'Demo session not found — authorize a new venue tab', 'SESSION_NOT_FOUND')
+      }
       faultedSessions.delete(body.sessionId)
     } else {
       faultInjected = false
@@ -555,6 +587,7 @@ export function buildApp(): FastifyInstance {
       faultInjected,
       faultedSessions: Array.from(faultedSessions),
       rebalances,
+      latencyMs: Date.now() - startedAt,
       note: 'Best-effort off-chain vendor-to-hub reverse payments using measured available local balance.',
     }
   })
