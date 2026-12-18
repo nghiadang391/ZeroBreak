@@ -187,8 +187,8 @@ sequenceDiagram
 | `GET /health` | Service metadata, active `ENV`, currency (`Fibt`/`Fibd`), wait strategy, pubsub opt-in flag |
 | `GET /api/topology` | Live node probe summary (`runtimeHealth`), Pudge topology & ticket proof JSON, honesty boundaries |
 | `GET /api/nodes/live` | Per-node status (`ok`/`error`), `node_info`, `list_channels`, recent 20 payments, fault state |
-| `GET /api/holds` | List active/settled/cancelled holds |
-| `POST /api/sessions` | Authorize a new scoped tab (`maxBudget` default `40`, `ttlMs` default `6h`) |
+| `GET /api/holds` | List active/settled/cancelled public holds (requires `?sessionId`, strips `preimage` and `sessionId`) |
+| `POST /api/sessions` | Authorize a new scoped tab (`maxBudget` integer `1–40`, default `40`; `ttlMs` default `6h`) |
 | `POST /api/sessions/:id/revoke` | Immediately revoke an active session |
 | `POST /api/vendors/:vendor/invoice` | Generate a real `Fibt`/`Fibd` invoice on `vendor1` or `vendor2` |
 | `POST /api/pay` | Authorize spend, route real Fiber payment from Hub, roll back budget on failure |

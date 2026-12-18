@@ -12,6 +12,8 @@ import {
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 
+export const MAX_DEMO_BUDGET_CKB = 40
+
 export type Session = { id: string; maxBudget: number; spent: number; expiresAt: number; revoked: boolean }
 export type Hold = {
   id: string
@@ -21,6 +23,23 @@ export type Hold = {
   vendor: 'vendor1' | 'vendor2'
   sessionId?: string
   status: 'pending' | 'settled' | 'cancelled'
+}
+export type PublicHold = {
+  id: string
+  paymentHash: string
+  amount: number
+  vendor: 'vendor1' | 'vendor2'
+  status: Hold['status']
+}
+
+export function toPublicHold(hold: Hold): PublicHold {
+  return {
+    id: hold.id,
+    paymentHash: hold.paymentHash,
+    amount: hold.amount,
+    vendor: hold.vendor,
+    status: hold.status,
+  }
 }
 type PaymentRecord = {
   at: string
@@ -69,11 +88,54 @@ async function readEvidence(name: string): Promise<Record<string, unknown> | nul
   }
 }
 
-export function createSession(maxBudget: number, ttlMs = 6 * 60 * 60 * 1000): Session {
-  if (!Number.isFinite(maxBudget) || maxBudget <= 0) {
-    throw new HttpError(400, 'maxBudget must be a positive finite number', 'INVALID_BUDGET')
+function sanitizeTopology(raw: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!raw) return null
+  const rawNodes = raw.nodes as Record<string, Record<string, unknown>> | undefined
+  const nodes = rawNodes
+    ? Object.fromEntries(
+        Object.entries(rawNodes).map(([k, v]) => [
+          k,
+          {
+            pubkey: v.pubkey,
+            address: v.address,
+          },
+        ]),
+      )
+    : undefined
+  const rawChannels = Array.isArray(raw.channels) ? (raw.channels as Array<Record<string, unknown>>) : undefined
+  const channels = rawChannels?.map((c) => ({
+    peer: c.peer,
+    peer_pubkey: c.peer_pubkey,
+    channel_id: c.channel_id,
+    state: c.state,
+    local_balance_ckb: c.local_balance_ckb,
+    remote_balance_ckb: c.remote_balance_ckb,
+    funding_tx_hash: c.funding_tx_hash,
+    explorer_url: c.explorer_url,
+  }))
+  return {
+    environment: raw.environment,
+    status: raw.status,
+    fnn_version: raw.fnn_version,
+    chain_hash: raw.chain_hash,
+    currency: raw.currency,
+    updated_at: raw.updated_at,
+    nodes,
+    channels,
   }
-  if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+}
+
+export function createSession(maxBudget: number, ttlMs = 6 * 60 * 60 * 1000): Session {
+  if (
+    typeof maxBudget !== 'number' ||
+    !Number.isFinite(maxBudget) ||
+    !Number.isInteger(maxBudget) ||
+    maxBudget <= 0 ||
+    maxBudget > MAX_DEMO_BUDGET_CKB
+  ) {
+    throw new HttpError(400, `maxBudget must be an integer between 1 and ${MAX_DEMO_BUDGET_CKB} CKB`, 'INVALID_BUDGET')
+  }
+  if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs <= 0) {
     throw new HttpError(400, 'ttlMs must be a positive finite number', 'INVALID_TTL')
   }
   const session = { id: randomUUID(), maxBudget, spent: 0, expiresAt: Date.now() + ttlMs, revoked: false }
@@ -119,11 +181,11 @@ function ensureVendor(v: unknown): 'vendor1' | 'vendor2' {
 }
 
 function ensurePositiveAmount(raw: unknown, fallback = 5): number {
-  const amount = raw === undefined ? fallback : Number(raw)
-  if (!Number.isFinite(amount) || amount <= 0) {
+  if (raw === undefined) return fallback
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
     throw new HttpError(400, 'amount must be a positive finite number', 'INVALID_AMOUNT')
   }
-  return amount
+  return raw
 }
 
 function ensureSession(data: { sessionId?: string }, amount: number): Session {
@@ -214,6 +276,13 @@ export function buildApp(): FastifyInstance {
     return reply.code(500).send({ error: err.message || 'Internal Server Error', code: 'INTERNAL_ERROR' })
   })
 
+  app.addHook('onSend', async (_req, reply, payload) => {
+    reply.header('x-content-type-options', 'nosniff')
+    reply.header('x-frame-options', 'DENY')
+    reply.header('referrer-policy', 'strict-origin-when-cross-origin')
+    return payload
+  })
+
   app.addHook('onClose', async () => {
     for (const c of Object.values(clients)) c.close()
   })
@@ -229,7 +298,7 @@ export function buildApp(): FastifyInstance {
 
   app.get('/api/topology', async () => {
     const ticket = await readEvidence('pudge-ticket.json')
-    const topology = await readEvidence('pudge-testnet-topology.json')
+    const topology = sanitizeTopology(await readEvidence('pudge-testnet-topology.json'))
     const { liveCount } = await probeNodes()
     const allLive = liveCount === 3
 
@@ -273,13 +342,21 @@ export function buildApp(): FastifyInstance {
     }
   })
 
-  app.get('/api/holds', async () => ({ holds: Array.from(holds.values()) }))
+  app.get<{ Querystring: { sessionId?: string } }>('/api/holds', async (req) => {
+    const sessionId = typeof req.query?.sessionId === 'string' && req.query.sessionId.trim() ? req.query.sessionId.trim() : undefined
+    if (!sessionId) return { holds: [] }
+    return {
+      holds: Array.from(holds.values())
+        .filter((h) => h.sessionId === sessionId)
+        .map(toPublicHold),
+    }
+  })
 
-  app.post<{ Body: { maxBudget?: number; ttlMs?: number } }>('/api/sessions', async (req, reply) => {
+  app.post<{ Body: { maxBudget?: unknown; ttlMs?: unknown } }>('/api/sessions', async (req, reply) => {
     const body = req.body ?? {}
-    const maxBudget = body.maxBudget === undefined ? 40 : Number(body.maxBudget)
-    const ttlMs = body.ttlMs === undefined ? 6 * 60 * 60 * 1000 : Number(body.ttlMs)
-    return reply.code(201).send(createSession(maxBudget, ttlMs))
+    const maxBudget = body.maxBudget === undefined ? MAX_DEMO_BUDGET_CKB : body.maxBudget
+    const ttlMs = body.ttlMs === undefined ? 6 * 60 * 60 * 1000 : body.ttlMs
+    return reply.code(201).send(createSession(maxBudget as number, ttlMs as number))
   })
 
   app.post<{ Params: { id: string } }>('/api/sessions/:id/revoke', async (req) => {
@@ -330,13 +407,12 @@ export function buildApp(): FastifyInstance {
     }
   })
 
-  const MAX_DEMO_INVOICE_CKB = 40
   app.post<{ Params: { vendor: string }; Body: { amount?: number; description?: string } }>('/api/vendors/:vendor/invoice', async (req) => {
     const body = req.body ?? {}
     const vendor = ensureVendor(req.params.vendor)
     const amount = ensurePositiveAmount(body.amount, 5)
-    if (amount > MAX_DEMO_INVOICE_CKB) {
-      throw new HttpError(400, `Demo vendor invoice amount cannot exceed ${MAX_DEMO_INVOICE_CKB} CKB`, 'INVOICE_AMOUNT_LIMIT')
+    if (amount > MAX_DEMO_BUDGET_CKB) {
+      throw new HttpError(400, `Demo vendor invoice amount cannot exceed ${MAX_DEMO_BUDGET_CKB} CKB`, 'INVOICE_AMOUNT_LIMIT')
     }
     return getVendor(vendor).newInvoice({ amountCkb: amount, description: body.description ?? 'ZeroBreak stall charge' })
   })
@@ -344,6 +420,9 @@ export function buildApp(): FastifyInstance {
   app.post<{ Body: { amount?: number; vendor?: string; description?: string; sessionId?: string } }>('/api/holds', async (req, reply) => {
     const body = req.body ?? {}
     const amount = ensurePositiveAmount(body.amount, 5)
+    if (amount > MAX_DEMO_BUDGET_CKB) {
+      throw new HttpError(400, `Demo hold amount cannot exceed ${MAX_DEMO_BUDGET_CKB} CKB`, 'INVOICE_AMOUNT_LIMIT')
+    }
     const vendor = ensureVendor(body.vendor ?? 'vendor1')
     if (body.sessionId) authorizeSpend(body.sessionId, amount)
     const secret = preimage()
@@ -356,7 +435,7 @@ export function buildApp(): FastifyInstance {
       })
       const hold: Hold = { id: randomUUID(), paymentHash, preimage: secret, amount, vendor, sessionId: body.sessionId, status: 'pending' }
       holds.set(hold.id, hold)
-      return reply.code(201).send({ hold, invoice, session: body.sessionId ? sessions.get(body.sessionId) : undefined })
+      return reply.code(201).send({ hold: toPublicHold(hold), invoice, session: body.sessionId ? sessions.get(body.sessionId) : undefined })
     } catch (error) {
       if (body.sessionId) {
         const s = sessions.get(body.sessionId)
@@ -383,7 +462,7 @@ export function buildApp(): FastifyInstance {
       return reply.code(503).send({
         error: 'deliberate route failure: Vendor route is temporarily isolated',
         faultInjected: true,
-        hold,
+        hold: toPublicHold(hold),
         session,
       })
     }
@@ -393,7 +472,7 @@ export function buildApp(): FastifyInstance {
       if (invoice.status !== 'Open') throw new HttpError(409, `Hold invoice is ${invoice.status}`, 'INVOICE_NOT_OPEN')
       const started = await clients.hub.sendPayment(invoice.invoice_address)
       const locked = await getVendor(hold.vendor).waitForInvoiceLock(hold.paymentHash)
-      return { hold, payment: started, invoice: locked, latencyMs: Date.now() - startedAt }
+      return { hold: toPublicHold(hold), payment: started, invoice: locked, latencyMs: Date.now() - startedAt }
     } catch (error) {
       releaseReservation()
       throw error
@@ -417,7 +496,7 @@ export function buildApp(): FastifyInstance {
       kind: 'hold-settle',
       payment: { payment_hash: hold.paymentHash, status: 'Settled', created_at: now, last_updated_at: now, failed_error: null, fee: '0x0' },
     })
-    return { hold, session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result, latencyMs }
+    return { hold: toPublicHold(hold), session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result, latencyMs }
   })
 
   app.post<{ Params: { id: string } }>('/api/holds/:id/cancel', async (req) => {
@@ -441,7 +520,7 @@ export function buildApp(): FastifyInstance {
       kind: 'hold-cancel',
       payment: { payment_hash: hold.paymentHash, status: 'Cancelled', created_at: now, last_updated_at: now, failed_error: null, fee: '0x0' },
     })
-    return { hold, session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result, latencyMs }
+    return { hold: toPublicHold(hold), session: hold.sessionId ? sessions.get(hold.sessionId) : undefined, result, latencyMs }
   })
 
   app.post<{ Body: { sessionId?: string; destination?: string; invoice?: string } }>('/api/refund', async (req, reply) => {

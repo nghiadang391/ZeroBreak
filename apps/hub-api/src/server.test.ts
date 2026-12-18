@@ -190,4 +190,68 @@ describe('scoped venue session policy & error mapping', () => {
     spyWait.mockRestore()
     await app.close()
   })
+
+  it('enforces <=40 integer budgets, strips hold preimages, sanitizes topology, and sets security headers', async () => {
+    const app = buildApp()
+
+    for (const bad of [41, 1.5, '40']) {
+      const res = await app.inject({ method: 'POST', url: '/api/sessions', payload: { maxBudget: bad } })
+      expect(res.statusCode).toBe(400)
+      expect(res.json().code).toBe('INVALID_BUDGET')
+    }
+
+    const strAmt = await app.inject({ method: 'POST', url: '/api/vendors/vendor1/invoice', payload: { amount: '5' } })
+    expect(strAmt.statusCode).toBe(400)
+    expect(strAmt.json().code).toBe('INVALID_AMOUNT')
+
+    const sessRes = await app.inject({ method: 'POST', url: '/api/sessions', payload: { maxBudget: 40 } })
+    expect(sessRes.statusCode).toBe(201)
+    const sessionId = sessRes.json().id as string
+
+    const spyNewInv = vi.spyOn(clients.vendor1, 'newInvoice').mockResolvedValue({
+      invoice_address: 'fibt1mock',
+      invoice: { currency: 'Fibt', amount: '0x1dcd6500', data: { timestamp: '0x0', payment_hash: '0x01', attrs: [] } },
+    })
+    const holdRes = await app.inject({
+      method: 'POST',
+      url: '/api/holds',
+      payload: { sessionId, vendor: 'vendor1', amount: 5 },
+    })
+    expect(holdRes.statusCode).toBe(201)
+    const createdHold = holdRes.json().hold
+    expect(createdHold.preimage).toBeUndefined()
+    expect(createdHold.sessionId).toBeUndefined()
+    spyNewInv.mockRestore()
+
+    const noFilterHolds = await app.inject({ method: 'GET', url: '/api/holds' })
+    expect(noFilterHolds.statusCode).toBe(200)
+    expect(noFilterHolds.json().holds).toEqual([])
+
+    const scopedHolds = await app.inject({ method: 'GET', url: `/api/holds?sessionId=${sessionId}` })
+    expect(scopedHolds.statusCode).toBe(200)
+    expect(scopedHolds.json().holds).toHaveLength(1)
+    expect(scopedHolds.json().holds[0].preimage).toBeUndefined()
+    expect(scopedHolds.json().holds[0].sessionId).toBeUndefined()
+
+    const spyHub = vi.spyOn(clients.hub, 'nodeInfo').mockRejectedValue(new TypeError('fetch failed'))
+    const spyV1 = vi.spyOn(clients.vendor1, 'nodeInfo').mockRejectedValue(new TypeError('fetch failed'))
+    const spyV2 = vi.spyOn(clients.vendor2, 'nodeInfo').mockRejectedValue(new TypeError('fetch failed'))
+
+    const topoRes = await app.inject({ method: 'GET', url: '/api/topology' })
+    expect(topoRes.statusCode).toBe(200)
+    const rawTopo = topoRes.body
+    expect(rawTopo).not.toContain('127.0.0.1')
+    expect(rawTopo).not.toContain('p2p_port')
+    expect(rawTopo).not.toContain('.testnet-data')
+    expect(topoRes.json().topology?.channels?.[0]?.explorer_url).toContain('pudge.explorer.nervos.org')
+
+    expect(topoRes.headers['x-content-type-options']).toBe('nosniff')
+    expect(topoRes.headers['x-frame-options']).toBe('DENY')
+    expect(topoRes.headers['referrer-policy']).toBe('strict-origin-when-cross-origin')
+
+    spyHub.mockRestore()
+    spyV1.mockRestore()
+    spyV2.mockRestore()
+    await app.close()
+  })
 })
