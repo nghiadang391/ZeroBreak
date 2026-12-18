@@ -143,7 +143,6 @@ export default function Home() {
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('Ready. Step 1: Authorize your 40 CKB venue tab on the Attendee Pass.')
   const [refundDestination, setRefundDestination] = useState('')
-  const [walletStatus, setWalletStatus] = useState('1-Click Judge Demo active (optional wallet)')
   const [showBoundaries, setShowBoundaries] = useState(false)
   const [hydrated, setHydrated] = useState(false)
 
@@ -561,19 +560,10 @@ export default function Home() {
             >
               {session && !session.revoked ? 'Venue Tab Active (40 CKB)' : 'Authorize 40 CKB Venue Tab'}
             </button>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() =>
-                setWalletStatus(
-                  '1-Click Judge Demo is active for 30s testing. Paste a Fibt Fiber invoice below for a live off-chain refund (direct JoyID signing and L1 ckt1 sweeps are on the post-hackathon roadmap).',
-                )
-              }
-            >
-              Wallet / JoyID Info
-            </button>
           </div>
-          <span className="helper-text">{walletStatus}</span>
+          <span className="helper-text">
+            1-Click Judge Demo active · Live Fibt Fiber invoice exit refund supported below.
+          </span>
 
           {session && (
             <div className="budget-panel">

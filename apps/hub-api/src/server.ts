@@ -269,11 +269,12 @@ export function buildApp(): FastifyInstance {
         code: 'UPSTREAM_NODE_UNAVAILABLE',
       })
     }
-    const statusCode = (err as { statusCode?: number }).statusCode
+    const statusCode = (err as { statusCode?: number } | null | undefined)?.statusCode
+    const errMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
     if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {
-      return reply.code(statusCode).send({ error: err.message, code: 'BAD_REQUEST' })
+      return reply.code(statusCode).send({ error: errMessage || 'Bad Request', code: 'BAD_REQUEST' })
     }
-    return reply.code(500).send({ error: err.message || 'Internal Server Error', code: 'INTERNAL_ERROR' })
+    return reply.code(500).send({ error: errMessage || 'Internal Server Error', code: 'INTERNAL_ERROR' })
   })
 
   app.addHook('onSend', async (_req, reply, payload) => {

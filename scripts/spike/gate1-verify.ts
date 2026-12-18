@@ -310,10 +310,9 @@ export async function markStatus(status: 'PASS' | 'FAIL' | 'INCOMPLETE' | 'PARTI
 if (import.meta.url === `file://${process.argv[1]}`) {
   const arg = process.argv[2] ?? 'core'
   if (arg === 'core') await runCore()
-  else if (arg === 'received-cancel') await runReceivedCancelProbe()
   else if (arg === 'received-cancel') await runReceivedCancelProbe(await loadFixture())
   else if (arg === 'rebalance-reset') await runRebalanceReset()
   else if (arg === 'record-fault') await recordFaultRecovery(JSON.parse(process.argv[3] ?? '{}'), JSON.parse(process.argv[4] ?? '{}'))
   else if (arg === 'mark') await markStatus((process.argv[3] as Fixture['status'] as string) as 'PASS')
-  else { console.error('usage: tsx gate1-verify.ts [core|received-cancel|record-fault <json> <json>|mark <status>]'); process.exit(1) }
+  else { console.error('usage: tsx gate1-verify.ts [core|received-cancel|rebalance-reset|record-fault <json> <json>|mark <status>]'); process.exit(1) }
 }

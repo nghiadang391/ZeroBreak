@@ -17,7 +17,7 @@ At festivals, conferences, night markets, and campus fairs, closed-loop cashless
 - **One Bounded Venue Tab:** Authorize a scoped spending session once (e.g., `40 CKB` for 6 hours) — tap to pay any stall with zero wallet pop-up fatigue.
 - **Instant Independent Stall Settlement:** `Vendor 1` and `Vendor 2` run **independent Fiber (`fnn`) nodes** connected to the `Venue Hub`. Every tap routes a real off-chain Fiber HTLC in milliseconds.
 - **Native Fiber Hold Invoices for Pickup & Deposits:** Lock funds in-flight (`Open → Received`) for skip-the-line pickup or cup deposits → vendor scans pickup QR (`settle_invoice`) OR cancels out-of-stock/returned-cup holds (`cancel_invoice`, automatically restoring attendee budget).
-- **1-Tap Exit Refund:** Sweep exact remaining unspent balance back to the attendee's external Fiber invoice or CKB address with zero breakage.
+- **1-Tap Exit Refund:** Sweep exact remaining unspent balance to an external `Fibt` Fiber invoice with zero breakage (address-only `ckt1` sweeps are preflight-only / post-hackathon).
 
 ---
 
@@ -28,10 +28,10 @@ Our 3-node `FNN v0.9.0-rc7` cluster and Event Pass cell are live on **CKB Public
 - **Hub ↔ Vendor 2 (`ChannelReady`, 901 CKB spendable):** [`0x94649761...b0c7bf`](https://pudge.explorer.nervos.org/transaction/0x94649761d6f4697b309f41430ee29e09ba0e115bcdb5724a88285c8a6db0c7bf)
 
 Full topology and protocol evidence:
-- [docs/evidence/pudge-testnet-topology.json](docs/evidence/pudge-testnet-topology.json)
-- [docs/evidence/gate1-fixtures.json](docs/evidence/gate1-fixtures.json) (live `FNN v0.9.0-rc7` RPC fixtures, CKB `blake2b-256` payment hash proof, Issue #931 received-state cancel proof, and fault-injection recovery)
+- [docs/evidence/pudge-testnet-topology.json](docs/evidence/pudge-testnet-topology.json) & [docs/evidence/pudge-ticket.json](docs/evidence/pudge-ticket.json) (live Pudge Testnet `Fibt` channels and minted Event Pass proof; reverse rebalances complete off-chain in `~208ms`)
+- [docs/evidence/gate1-fixtures.json](docs/evidence/gate1-fixtures.json) (`local-forge` `Fibd` pre-flight `FNN v0.9.0-rc7` RPC fixtures: CKB `blake2b-256` payment hash, Issue `#931` received-state cancel, fault-injection recovery; note local reverse rebalance recorded `OBSERVED Inflight` at `15,192ms` due to local vendor-side liquidity)
 - [docs/evidence/gate2-session.json](docs/evidence/gate2-session.json)
-- [docs/evidence/gate3-ticket.json](docs/evidence/gate3-ticket.json)
+- [docs/evidence/gate3-ticket.json](docs/evidence/gate3-ticket.json) (pre-mint local Gate 3 checkpoint, superseded by live [docs/evidence/pudge-ticket.json](docs/evidence/pudge-ticket.json))
 
 ---
 
@@ -54,9 +54,14 @@ npm test
 npm run build
 ```
 
-To run against the isolated CKB Pudge Testnet 3-node cluster (`:8400–:8402`):
+1. **Configure Fiber nodes:** Copy `.env.example` (`local-forge`) or `.env.pudge.example` (`pudge-testnet`) to `.env`. For an isolated CKB Pudge Testnet 3-node cluster (`:8400–:8402`), run `./scripts/topology/setup-testnet.sh`, fund the 3 generated Pudge addresses at `https://faucet.nervos.org/`, and launch `./scripts/topology/start-pudge-cluster.sh`.
+2. **Start Hub API (`:8788`):**
 ```bash
-./scripts/topology/start-pudge-cluster.sh
+START_SERVER=1 ENV=pudge-testnet HUB_API_PORT=8788 FNN_HUB_RPC=http://127.0.0.1:8400 FNN_VENDOR1_RPC=http://127.0.0.1:8401 FNN_VENDOR2_RPC=http://127.0.0.1:8402 npx tsx apps/hub-api/src/server.ts
+```
+3. **Start Web UI (`:3001` or `:3000`):**
+```bash
+HUB_API_BASE=http://127.0.0.1:8788 npm --workspace @zerobreak/web run start
 ```
 
 ---
@@ -70,4 +75,5 @@ To run against the isolated CKB Pudge Testnet 3-node cluster (`:8400–:8402`):
 | **Native Hold Invoice Settle & Received-State Cancel** | **Verified (Live)** | `Open → Received → Paid` and `Received → Cancelled` (TLC `RemoveAckConfirmed`, attendee budget restored). |
 | **Scoped Attendee Session** | **Verified (Hub-enforced)** | Temporary event-duration Hub session custody (explicitly disclosed; improves on closed-loop RFID wristbands). |
 | **Event Ticket Asset** | **Verified (Live on Pudge Testnet)** | Real CKB Pudge Testnet Event Pass cell (`ZB-MX9VAW1X`, verifiable on `pudge.explorer.nervos.org`); custom resale-cap script is Week-2 stretch (no "scalper-proof" claim). |
+| **Exit Refund (`POST /api/refund`)** | **Verified (Live) + Preflight Boundary** | Pays real external `Fibt` Fiber invoices up to remaining session balance; address-only `ckt1` L1 sweeps are preflight-only (post-hackathon). |
 | **Route Failure Demo** | **Protocol + API Gate** | Protocol-level peer partition verified via `fiber-forge fault`; UI toggle uses deterministic API failure gate. |
